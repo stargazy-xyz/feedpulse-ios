@@ -15,17 +15,17 @@ Feedpulse iOS SDK（SwiftPM / CocoaPods）。ヘッドレスで UI は同梱し�
 
 > **利用には Feedpulse への登録が必要。** SDK を使う前に <https://feedpulse.stargazy.xyz/> でアカウントを登録し、プロジェクトを作成して公開鍵（`pk_`）を発行する。
 
-要件: iOS 15.0 以上 / Swift 6.0 以上（Xcode 16 以上）。現時点では SwiftPM / CocoaPods のレジストリには未公開で、Git のタグ（最新は `0.3.1`）から取得する。
+要件: iOS 15.0 以上 / Swift 6.0 以上（Xcode 16 以上）。現時点では SwiftPM / CocoaPods のレジストリには未公開で、Git のタグ（最新は `0.4.0`）から取得する。
 
 ### Swift Package Manager
 
-Xcode: **File > Add Package Dependencies…** に `https://github.com/stargazy-xyz/feedpulse-ios.git` を入力し、バージョンルールを「Up to Next Major」で `0.3.1` にして、ターゲットに `Feedpulse` を追加する。
+Xcode: **File > Add Package Dependencies…** に `https://github.com/stargazy-xyz/feedpulse-ios.git` を入力し、バージョンルールを「Up to Next Major」で `0.4.0` にして、ターゲットに `Feedpulse` を追加する。
 
 `Package.swift` の場合:
 
 ```swift
 dependencies: [
-    .package(url: "https://github.com/stargazy-xyz/feedpulse-ios.git", from: "0.3.1"),
+    .package(url: "https://github.com/stargazy-xyz/feedpulse-ios.git", from: "0.4.0"),
 ],
 targets: [
     .target(name: "YourApp", dependencies: [.product(name: "Feedpulse", package: "feedpulse-ios")]),
@@ -37,7 +37,7 @@ targets: [
 `Podfile` に追加して `pod install` を実行する（トランクには未公開なので Git とタグを指定する）。
 
 ```ruby
-pod 'Feedpulse', :git => 'https://github.com/stargazy-xyz/feedpulse-ios.git', :tag => '0.3.1'
+pod 'Feedpulse', :git => 'https://github.com/stargazy-xyz/feedpulse-ios.git', :tag => '0.4.0'
 ```
 
 導入後は `import Feedpulse` で使える。Info.plist の追加設定は要らない。
