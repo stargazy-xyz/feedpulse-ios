@@ -93,7 +93,9 @@ final class TargetTests: XCTestCase {
             XCTAssertEqual(TargetSanitizer.sanitize(FeedpulseTarget(screen: exact)).screen, exact)
         }
         let padded = " \n/" + String(repeating: "a", count: 600) + " "
-        XCTAssertEqual(TargetSanitizer.screen(padded), padded)
+        XCTAssertEqual(TargetSanitizer.screen(padded), "/" + String(repeating: "a", count: 600))
+        let long = "/" + String(repeating: "a", count: 600)
+        XCTAssertEqual(TargetSanitizer.screen("\u{80}" + long), long)
     }
 
     func testScreenWithForeignSchemeIsDropped() {

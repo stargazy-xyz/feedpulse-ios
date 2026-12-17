@@ -133,6 +133,14 @@ enum TargetSanitizer {
         return .init(x: r.x.rounded(), y: r.y.rounded(), w: r.w.rounded(), h: r.h.rounded())
     }
 
+    private static func isURLShaped(_ value: String) -> Bool {
+        value.range(of: "^(/|https?://)", options: [.regularExpression, .caseInsensitive]) != nil
+    }
+
+    private static func withinURLLimit(_ value: String) -> String? {
+        value.utf16.count <= FeedpulseTargetLimits.urlScreen ? value : nil
+    }
+
     /// 画面名。ingest の `sanitizeTargetScreen` と同じ扱いにする。
     /// - URL 形（`http://`・`https://`・`/` 始まり）は、ingest がセグメント数の一致でマスクしてから切るので切らずに返し、
     ///   `FeedpulseTargetLimits.urlScreen` を超えるときは nil。
@@ -143,10 +151,11 @@ enum TargetSanitizer {
         // ingest が URL 形を判定するときと同じく、C0 制御文字と DEL を除いて trim した値で見る。
         let ingest = String(String.UnicodeScalarView(raw.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F }))
             .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
-        if ingest.range(of: "^(/|https?://)", options: [.regularExpression, .caseInsensitive]) != nil {
-            return ingest.utf16.count <= FeedpulseTargetLimits.urlScreen ? raw : nil
-        }
-        guard let cleaned = text(raw, limit: FeedpulseTargetLimits.screen) else { return nil }
+        if isURLShaped(ingest) { return withinURLLimit(ingest) }
+        guard let full = text(raw, limit: .max) else { return nil }
+        // C1 制御文字などを除くと URL 形になる値も、切らずに URL 形として扱う。
+        if isURLShaped(full) { return withinURLLimit(full) }
+        let cleaned = truncate(full, limit: FeedpulseTargetLimits.screen)
         guard let colon = cleaned.firstIndex(of: ":") else { return cleaned }
         let scheme = cleaned[..<colon]
         let isSchemeShaped = scheme.first.map { $0.isASCII && $0.isLetter } == true
