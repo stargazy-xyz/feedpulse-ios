@@ -38,9 +38,18 @@ final class TargetTests: XCTestCase {
         XCTAssertEqual(s.label?.count, 50)
     }
 
-    func testLongIdIsTruncatedToIngestLimit() {
-        let s = TargetSanitizer.sanitize(FeedpulseTarget(id: String(repeating: "i", count: 200)))
-        XCTAssertEqual(s.id?.utf16.count, 128)
+    func testIdOverIngestLimitIsOmitted() {
+        for id in [String(repeating: "i", count: 129), String(repeating: "i", count: 127) + "😀"] {
+            let s = TargetSanitizer.sanitize(FeedpulseTarget(id: id, path: "View > Button"))
+            XCTAssertNil(s.id)
+            XCTAssertEqual(s.path, "View > Button")
+        }
+    }
+
+    func testIdAtIngestLimitAfterCleaningIsKept() {
+        let id = String(repeating: "i", count: 128)
+        let s = TargetSanitizer.sanitize(FeedpulseTarget(id: " \u{1}" + id + "  "))
+        XCTAssertEqual(s.id, id)
     }
 
     func testLabelLimitCappedAtMax() {

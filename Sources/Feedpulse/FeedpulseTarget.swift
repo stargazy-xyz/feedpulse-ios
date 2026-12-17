@@ -74,7 +74,7 @@ public struct FeedpulseTarget: Codable, Equatable, Sendable {
     }
 }
 
-// MARK: - 上限と正規化（id / screen / path は ingest の `MAX_TARGET_*`（shared/context.ts）と同じ値。超過した id・path・画面名は ingest が target ごと捨てるので SDK 側で切る）
+// MARK: - 上限と正規化（id / screen / path は ingest の `MAX_TARGET_*`（shared/context.ts）と同じ値。超過した id・path・画面名は ingest が target ごと捨てるので、SDK は path と画面名を切り、id は省く）
 
 public enum FeedpulseTargetLimits {
     public static let id = 128
@@ -97,6 +97,11 @@ enum TargetSanitizer {
         })).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !cleaned.isEmpty, limit > 0 else { return nil }
         return truncate(cleaned, limit: limit)
+    }
+
+    /// 明示 ID。整えた値が上限を超えるときは nil（切り詰めると別の要素の ID と衝突しうる）。
+    static func id(_ raw: String?) -> String? {
+        text(raw, limit: .max).flatMap { $0.utf16.count <= FeedpulseTargetLimits.id ? $0 : nil }
     }
 
     /// 先頭から `limit`（UTF-16）以内。文字（grapheme）の途中では切らない。
@@ -168,7 +173,7 @@ enum TargetSanitizer {
     static func sanitize(_ t: FeedpulseTarget, labelLimit: Int = FeedpulseTargetLimits.defaultLabel) -> FeedpulseTarget {
         var out = t
         out.screen = screen(t.screen)
-        out.id = text(t.id, limit: FeedpulseTargetLimits.id)
+        out.id = id(t.id)
         out.path = t.path.flatMap { raw in
             let cleaned = text(raw, limit: .max)
             return cleaned.map { tail($0, limit: FeedpulseTargetLimits.path) }
