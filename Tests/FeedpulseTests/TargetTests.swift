@@ -57,6 +57,7 @@ final class TargetTests: XCTestCase {
 
     func testLimitsMatchIngest() {
         XCTAssertEqual(FeedpulseTargetLimits.screen, 512)
+        XCTAssertEqual(FeedpulseTargetLimits.urlScreen, 2048)
         XCTAssertEqual(FeedpulseTargetLimits.id, 128)
         XCTAssertEqual(FeedpulseTargetLimits.path, 512)
         XCTAssertEqual(FeedpulseTargetLimits.maxLabel, 200)
@@ -82,6 +83,17 @@ final class TargetTests: XCTestCase {
         let s = TargetSanitizer.sanitize(FeedpulseTarget(path: long))
         XCTAssertTrue(s.path!.hasPrefix("…>"))
         XCTAssertTrue(s.path!.hasSuffix("UIView[199]"))
+    }
+
+    func testURLShapedScreenIsNotTruncated() {
+        for prefix in ["/", "https://example.com/", "HTTP://example.com/"] {
+            let exact = prefix + String(repeating: "a", count: 2048 - prefix.utf16.count)
+            XCTAssertEqual(TargetSanitizer.screen(exact), exact)
+            XCTAssertNil(TargetSanitizer.screen(exact + "a"))
+            XCTAssertEqual(TargetSanitizer.sanitize(FeedpulseTarget(screen: exact)).screen, exact)
+        }
+        let padded = " \n/" + String(repeating: "a", count: 600) + " "
+        XCTAssertEqual(TargetSanitizer.screen(padded), padded)
     }
 
     func testScreenWithForeignSchemeIsDropped() {

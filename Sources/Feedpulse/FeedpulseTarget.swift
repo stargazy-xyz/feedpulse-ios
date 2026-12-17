@@ -79,6 +79,8 @@ public struct FeedpulseTarget: Codable, Equatable, Sendable {
 public enum FeedpulseTargetLimits {
     public static let id = 128
     public static let screen = 512
+    /// URL 形（`http(s)://`・`/` 始まり）の画面名の上限。ingest がマスク後に `screen` の長さへ切るので SDK では切らず、超過時は省く。
+    public static let urlScreen = 2048
     public static let path = 512
     public static let defaultLabel = 100
     public static let maxLabel = 200
@@ -131,11 +133,20 @@ enum TargetSanitizer {
         return .init(x: r.x.rounded(), y: r.y.rounded(), w: r.w.rounded(), h: r.h.rounded())
     }
 
-    /// 画面名。ingest の `sanitizeTargetScreen` と同じく、`/` 始まりと http(s) 以外のスキーム形（`Checkout:Step2` など）は
-    /// target ごと捨てられるので nil にする（呼び出し側は別の画面名へフォールバックする）。
+    /// 画面名。ingest の `sanitizeTargetScreen` と同じ扱いにする。
+    /// - URL 形（`http://`・`https://`・`/` 始まり）は、ingest がセグメント数の一致でマスクしてから切るので切らずに返し、
+    ///   `FeedpulseTargetLimits.urlScreen` を超えるときは nil。
+    /// - それ以外は `text` で整えて切る。http / https 以外のスキーム形（`Checkout:Step2` など）は
+    ///   ingest が target ごと捨てるので nil（呼び出し側は別の画面名へフォールバックする）。
     static func screen(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        // ingest が URL 形を判定するときと同じく、C0 制御文字と DEL を除いて trim した値で見る。
+        let ingest = String(String.UnicodeScalarView(raw.unicodeScalars.filter { $0.value >= 0x20 && $0.value != 0x7F }))
+            .trimmingCharacters(in: .whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
+        if ingest.range(of: "^(/|https?://)", options: [.regularExpression, .caseInsensitive]) != nil {
+            return ingest.utf16.count <= FeedpulseTargetLimits.urlScreen ? raw : nil
+        }
         guard let cleaned = text(raw, limit: FeedpulseTargetLimits.screen) else { return nil }
-        if cleaned.hasPrefix("/") { return cleaned }
         guard let colon = cleaned.firstIndex(of: ":") else { return cleaned }
         let scheme = cleaned[..<colon]
         let isSchemeShaped = scheme.first.map { $0.isASCII && $0.isLetter } == true
