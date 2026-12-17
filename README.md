@@ -225,7 +225,7 @@ let target = try await Feedpulse.pickTarget()   // async 版。Task キャンセ
 
 上限（UTF-16）: id 128（超過時は切り詰めず id を省く）/ screen 512（URL 形は 2048）/ path 512（超過時は末尾を残し `…>` 前置）/ label 100〜200。制御文字は除去。
 `rect` は window 座標の pt（整数丸め）。`platform` は既定 `ios`、RN ブリッジは `.reactNative`（`"react-native"`）に差し替える。
-id / screen / path の上限は ingest の `MAX_TARGET_*` と同じ。超過した id・path・画面名があると ingest は target ごと捨てるため SDK 側で切る。URL 形（`http://`・`https://`・`/` 始まり）の画面名は ingest がマスクしてから 512 に切るため、SDK は切らずに送り、2048 を超えるときはその値を使わない（直接組み立てた target では `screen` を省き、ピッカーでは次の候補にフォールバックする）。`screen` が http / https 以外の scheme で始まる文字列（`Checkout:Step2` のような画面名を含む）の場合も ingest は target ごと捨てるため、SDK はその画面名を使わず次の候補（`screenName` → 最前面の `UIViewController` 名）にフォールバックする。`rect` は SDK が各値の絶対値 1,000,000 以下・w/h 非負に限り、範囲外は rect を省く（ingest は各値が有限の数値かだけを検査する）。
+id / screen / path の上限は ingest の `MAX_TARGET_*` と同じ。超過した id・path・画面名があると ingest は target ごと捨てるため、SDK は path と画面名を切り、id は省く。URL 形（`http://`・`https://`・`/` 始まり）の画面名は ingest がマスクしてから 512 に切るため、SDK は切らずに送り、2048 を超えるときはその値を使わない（直接組み立てた target では `screen` を省き、ピッカーでは次の候補にフォールバックする）。`screen` が http / https 以外の scheme で始まる文字列（`Checkout:Step2` のような画面名を含む）の場合も ingest は target ごと捨てるため、SDK はその画面名を使わず次の候補（`screenName` → 最前面の `UIViewController` 名）にフォールバックする。`rect` は SDK が各値の絶対値 1,000,000 以下・w/h 非負に限り、範囲外は rect を省く（ingest は各値が有限の数値かだけを検査する）。
 
 ## テスト
 

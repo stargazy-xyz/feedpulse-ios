@@ -47,6 +47,16 @@ final class ResolverTests: XCTestCase {
         XCTAssertEqual(t.rect, .init(x: 10, y: 200, w: 300, h: 120))
     }
 
+    func testOverLongIdentifierIsOmittedWithoutFallingBackToAncestorId() {
+        root.view.accessibilityIdentifier = "screen-root"
+        let card = UIView(frame: CGRect(x: 10, y: 200, width: 300, height: 120))
+        card.accessibilityIdentifier = String(repeating: "i", count: 129)
+        root.view.addSubview(card)
+        let t = resolve(30, 215)
+        XCTAssertNil(t.id)
+        XCTAssertEqual(t.rect, .init(x: 10, y: 200, w: 300, h: 120))
+    }
+
     func testSwiftUIMarkerIsExplicitIdAndBeatsLargerUIKitId() {
         root.view.accessibilityIdentifier = "screen-root"
         let marker = FeedpulseIdMarkerView(frame: CGRect(x: 40, y: 300, width: 80, height: 44))
