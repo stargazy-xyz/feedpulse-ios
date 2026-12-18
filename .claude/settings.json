@@ -15,17 +15,17 @@
   "permissions": {
     "allow": [
       "Bash(swift test:*)",
-      "Bash(swift build:*)"
+      "Bash(swift build:*)",
+      "Read(**/.env.local)",
+      "Read(**/.env.*.local)",
+      "Edit(**/.env.local)",
+      "Edit(**/.env.*.local)"
     ],
     "deny": [
       "Read(**/.env)",
-      "Read(**/.env.local)",
-      "Read(**/.env.*.local)",
       "Read(**/.dev.vars)",
       "Edit(**/.env)",
       "Edit(**/.dev.vars)",
-      "Edit(**/.env.local)",
-      "Edit(**/.env.*.local)",
       "Read(**/.dev.vars.*)",
       "Edit(**/.dev.vars.*)"
     ]
