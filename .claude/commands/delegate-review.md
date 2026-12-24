@@ -32,7 +32,7 @@ Pass the same `--from` / `--to` or `--commit` arguments used for preview. Omit t
 
 ### Step 3: Get Diffs and Review
 
-Delegate the diff reading and the review in Step 3 and later, including the direct review of Excluded files described in Step 4, to the `ocr-delegate-reviewer` subagent, which pins the model (Claude Code: Opus 5.5 / medium; Codex: GPT-6.1 Terra / medium; Gemini CLI / Antigravity: Gemini 3.8 Flash / medium). If the subagent is unavailable in the current environment, run the steps with the running model and state the model used in the report.
+Delegate the diff reading and the review in Step 3 and later, including the direct review of Excluded files described in Step 4, to the `ocr-delegate-reviewer` subagent, which pins the model (Claude Code: Opus 5.6 / medium; Codex: GPT-6.1 Terra / medium; Gemini CLI / Antigravity: Gemini 3.8 Flash / medium). If the subagent is unavailable in the current environment, run the steps with the running model and state the model used in the report.
 
 Choose the diff command using the mode and refs from Step 1. Use `git --no-pager` for every Git call during the review.
 
