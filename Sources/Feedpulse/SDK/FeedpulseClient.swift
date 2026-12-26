@@ -104,9 +104,22 @@ public final class FeedpulseClient: ObservableObject {
             submittingCount -= 1
             isSubmitting = submittingCount > 0
         }
-        let form = try await engine.form(id: submission.formId)
-        let validation = form.validate(submission.values)
+        var form = try await engine.form(id: submission.formId)
+        var validation = form.validate(submission.values)
+        if !validation.isValid, !(await engine.hasFreshCachedConfig()) {
+            let refreshed = try await engine.loadConfig(force: true)
+            forms = refreshed.config.forms
+            widget = refreshed.config.widget
+            isStale = refreshed.isStale
+            lastRefreshError = refreshed.error
+            if let latest = refreshed.config.forms.first(where: { $0.id == submission.formId }) {
+                form = latest
+                validation = latest.validate(submission.values)
+            }
+        }
         guard validation.isValid else { throw FeedpulseError.validation(validation.errors) }
-        return try await engine.submit(submission, fields: validation.cleaned, identity: identityToken)
+        return try await engine.submit(
+            submission, fields: validation.cleaned, identity: identityToken, sendsTarget: form.definition.sendsTarget
+        )
     }
 }

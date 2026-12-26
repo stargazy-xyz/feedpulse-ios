@@ -101,6 +101,9 @@ public struct FeedpulseFormDefinition: Codable, Equatable, Sendable {
         self.allowTarget = allowTarget
         self.blocks = blocks
     }
+
+    /// `allowTarget` が真のときだけ該当箇所（`context.auto.target`）を送ってよい。
+    var sendsTarget: Bool { allowTarget == true }
 }
 
 public struct FeedpulseForm: Codable, Equatable, Sendable, Identifiable {
