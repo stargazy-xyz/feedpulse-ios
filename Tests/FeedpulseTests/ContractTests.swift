@@ -322,7 +322,9 @@ final class ContractTests: XCTestCase {
             req.path == "/v1/submit" ? fx.mockResponse() : Contract.fixture("config-ok").mockResponse()
         }
         do {
-            _ = try await h.engine.submit(FeedpulseSubmission(formId: formId, values: [:]), fields: ["severity": "urgent"], identity: nil)
+            _ = try await h.engine.submit(
+                FeedpulseSubmission(formId: formId, values: [:]), fields: ["severity": "urgent"], identity: nil, sendsTarget: true
+            )
             XCTFail()
         } catch let FeedpulseError.api(e) {
             XCTAssertEqual(e.code, .invalidFields)

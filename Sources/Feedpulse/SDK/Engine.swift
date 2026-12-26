@@ -16,6 +16,8 @@ actor FeedpulseEngine {
     private let store: ConfigCacheStore
     private let env: FeedpulseEnvironment
     private var cache: CachedConfig?
+    /// 並行した config 取得のうち、最新の要求だけをキャッシュへ反映する。
+    private var configFetchGeneration: UInt = 0
 
     init(config: FeedpulseConfiguration, env: FeedpulseEnvironment = .init(), store: ConfigCacheStore? = nil) {
         let urlSession: URLSession
@@ -48,8 +50,14 @@ actor FeedpulseEngine {
         if !force, let cache, Self.isFresh(cache, now: env.now()) {
             return .init(config: cache.config, isStale: false, error: nil)
         }
+        configFetchGeneration &+= 1
+        let generation = configFetchGeneration
         do {
             let response = try await authorized(method: "GET", path: configPath)
+            guard generation == configFetchGeneration else {
+                if let cache { return .init(config: cache.config, isStale: false, error: nil) }
+                throw FeedpulseError.cancelled
+            }
             guard let decoded = try? JSONDecoder().decode(FeedpulseConfig.self, from: response.body) else {
                 throw FeedpulseError.invalidResponse(status: response.status)
             }
@@ -90,6 +98,12 @@ actor FeedpulseEngine {
         return f
     }
 
+    /// 手元のキャッシュが `cache-control` の鮮度内か（無い・TTL 切れは偽）。
+    func hasFreshCachedConfig() -> Bool {
+        guard let cache else { return false }
+        return Self.isFresh(cache, now: env.now())
+    }
+
     // MARK: submit
 
     private struct SubmitBody: Encodable {
@@ -114,13 +128,18 @@ actor FeedpulseEngine {
     private struct SubmitResponse: Decodable { var id: String }
 
     /// 検証済みの値を送る。再送（ネットワークエラー・429・5xx）は同じ冪等キーで行う。
-    func submit(_ submission: FeedpulseSubmission, fields: [String: FeedpulseValue], identity: String?) async throws -> FeedpulseReceipt {
+    func submit(
+        _ submission: FeedpulseSubmission, fields: [String: FeedpulseValue], identity: String?,
+        sendsTarget: Bool
+    ) async throws -> FeedpulseReceipt {
         var auto = SubmitBody.Auto()
         if config.sendsAutoContext {
             let a = env.autoContext()
             auto.os = a.os; auto.locale = a.locale; auto.timezone = a.timezone
         }
-        auto.target = submission.target.map { TargetSanitizer.sanitize($0) }
+        if sendsTarget {
+            auto.target = submission.target.map { TargetSanitizer.sanitize($0) }
+        }
         let hasAuto = auto.os != nil || auto.target != nil
         let app = AppContext.resolve(config: config, bundle: env.bundleVersion())
         let context = SubmitBody.Context(

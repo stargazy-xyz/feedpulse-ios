@@ -268,6 +268,38 @@ final class ClientTests: XCTestCase {
         XCTAssertFalse(FeedpulseSubmission.isValidIdempotencyKey(String(repeating: "a", count: 65)))
     }
 
+    func testTargetOmittedWhenAllowTargetDisabled() async throws {
+        func serve(allowTarget: Bool?) {
+            contract.serve(["/v1/config": { _ in
+                var body = Contract.fixture("config-ok").responseBody as! [String: Any]
+                var forms = body["forms"] as! [[String: Any]]
+                var definition = forms[0]["definition"] as! [String: Any]
+                if let allowTarget {
+                    definition["allowTarget"] = allowTarget
+                } else {
+                    definition.removeValue(forKey: "allowTarget")
+                }
+                forms[0]["definition"] = definition
+                body["forms"] = forms
+                return .json(200, body, headers: ["cache-control": "private, max-age=60"])
+            }])
+        }
+        let target = FeedpulseTarget(screen: "Checkout", id: "pay", path: nil, label: "Pay")
+        let values = ["title": "t", "severity": "low"]
+        for allowsTarget in [false, nil] as [Bool?] {
+            serve(allowTarget: allowsTarget)
+            let config = FeedpulseConfiguration(
+                publicKey: "pk_example", baseURL: URL(string: "https://ingest.example.test")!, appId: "com.example.app",
+                attestation: AppAttestProvider(service: FakeAppAttest(), keyStore: InMemoryKeyStore()),
+                urlSession: makeMockSession(), sendsAutoContext: false)
+            let client = FeedpulseClient(engine: FeedpulseEngine(config: config, env: TestClock().environment(), store: MemoryConfigStore()))
+            try await client.refresh(force: true)
+            try await client.submit(FeedpulseSubmission(formId: formId, values: values, target: target))
+            let auto = (contract.requests("/v1/submit").last?.json?["context"] as? [String: Any])?["auto"] as? [String: Any]
+            XCTAssertNil(auto?["target"], "allowTarget=\(String(describing: allowsTarget))")
+        }
+    }
+
     func testAutoContextCanBeDisabled() async throws {
         let attest = FakeAppAttest()
         let config = FeedpulseConfiguration(
@@ -497,6 +529,73 @@ final class ReviewFixTests: XCTestCase {
         do { try await h.client.submit(FeedpulseSubmission(formId: contract.formId, values: ["title": "t", "severity": "low"])); XCTFail() }
         catch { XCTAssertEqual((error as? FeedpulseError)?.apiCode, .quotaExceeded) }
         XCTAssertEqual(contract.requests("/v1/submit").count, 1)
+    }
+
+    func testFreshCacheValidationFailureDoesNotRefetchConfig() async throws {
+        let h = harness()
+        contract.serve()
+        try await h.client.refresh()
+        let configsBefore = contract.requests("/v1/config").count
+        do {
+            try await h.client.submit(FeedpulseSubmission(formId: formId, values: ["severity": "urgent"]))
+            XCTFail()
+        } catch FeedpulseError.validation {
+        }
+        XCTAssertEqual(contract.requests("/v1/config").count, configsBefore)
+        XCTAssertTrue(contract.requests("/v1/submit").isEmpty)
+    }
+
+    func testSubmitRefetchesConfigOnceWhenStaleCacheFailsValidation() async throws {
+        let store = MemoryConfigStore()
+        let clock = TestClock()
+        let h0 = harness(store: store, clock: clock)
+        contract.serve()
+        try await h0.client.refresh(force: true)
+        var cached = store.load()!
+        var config = cached.config
+        var form = config.forms[0]
+        let blocks = form.definition.blocks.map { block -> FeedpulseBlock in
+            guard block.id == "severity" else { return block }
+            return FeedpulseBlock(
+                id: block.id, type: block.type, label: block.label, required: block.required,
+                maxLength: block.maxLength, min: block.min, max: block.max,
+                options: [FeedpulseOption(value: "low", label: "低")], maxFiles: block.maxFiles, maxTotalBytes: block.maxTotalBytes
+            )
+        }
+        form.definition = FeedpulseFormDefinition(allowTarget: form.definition.allowTarget, blocks: blocks)
+        config.forms[0] = form
+        cached.config = config
+        store.save(cached)
+        clock.advance(61)
+        let h = harness(store: store, clock: clock)
+        let configsBeforeSubmit = contract.requests("/v1/config").count
+        try await h.client.submit(FeedpulseSubmission(formId: formId, values: ["title": "t", "severity": "high"]))
+        XCTAssertEqual(count("/v1/submit"), 1)
+        XCTAssertEqual(contract.requests("/v1/config").count - configsBeforeSubmit, 1)
+    }
+
+    func testConcurrentConfigFetchesIgnoreOlderResponse() async throws {
+        let store = MemoryConfigStore()
+        let h = harness(store: store)
+        var fetches = 0
+        let lock = NSLock()
+        contract.serve(["/v1/config": { _ in
+            lock.lock()
+            fetches += 1
+            let n = fetches
+            lock.unlock()
+            if n == 1 { usleep(80_000) }
+            var body = Contract.fixture("config-ok").responseBody as! [String: Any]
+            var forms = body["forms"] as! [[String: Any]]
+            forms[0]["version"] = n == 1 ? 2 : 9
+            body["forms"] = forms
+            return .json(200, body, headers: ["cache-control": "private, max-age=60"])
+        }])
+        async let first = h.client.refresh(force: true)
+        async let second = h.client.refresh(force: true)
+        _ = try await (first, second)
+        XCTAssertEqual(h.client.forms.first?.version, 9)
+        XCTAssertEqual(store.load()?.config.forms.first?.version, 9)
     }
 
     func testNewlyPublishedFormRefetchesDespiteFreshCache() async throws {
