@@ -108,6 +108,10 @@ public final class FeedpulseClient: ObservableObject {
         var validation = form.validate(submission.values)
         if !validation.isValid, !(await engine.hasFreshCachedConfig()) {
             let refreshed = try await engine.loadConfig(force: true)
+            forms = refreshed.config.forms
+            widget = refreshed.config.widget
+            isStale = refreshed.isStale
+            lastRefreshError = refreshed.error
             if let latest = refreshed.config.forms.first(where: { $0.id == submission.formId }) {
                 form = latest
                 validation = latest.validate(submission.values)

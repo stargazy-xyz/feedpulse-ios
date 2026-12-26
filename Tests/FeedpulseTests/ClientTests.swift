@@ -537,7 +537,7 @@ final class ReviewFixTests: XCTestCase {
         try await h.client.refresh()
         let configsBefore = contract.requests("/v1/config").count
         do {
-            try await h.client.submit(FeedpulseSubmission(formId: formId, values: ["severity": "urgent"]))
+            try await h.client.submit(FeedpulseSubmission(formId: contract.formId, values: ["severity": "urgent"]))
             XCTFail()
         } catch FeedpulseError.validation {
         }
@@ -569,25 +569,23 @@ final class ReviewFixTests: XCTestCase {
         clock.advance(61)
         let h = harness(store: store, clock: clock)
         let configsBeforeSubmit = contract.requests("/v1/config").count
-        try await h.client.submit(FeedpulseSubmission(formId: formId, values: ["title": "t", "severity": "high"]))
+        try await h.client.submit(FeedpulseSubmission(formId: contract.formId, values: ["title": "t", "severity": "high"]))
         XCTAssertEqual(count("/v1/submit"), 1)
         XCTAssertEqual(contract.requests("/v1/config").count - configsBeforeSubmit, 1)
+        let severityOptions = h.client.forms.first?.definition.blocks
+            .first(where: { $0.id == "severity" })?.options?.map(\.value)
+        XCTAssertEqual(severityOptions, ["low", "high"])
     }
 
     func testConcurrentConfigFetchesIgnoreOlderResponse() async throws {
         let store = MemoryConfigStore()
         let h = harness(store: store)
-        var fetches = 0
-        let lock = NSLock()
+        let coordination = ConfigFetchCoordination()
         contract.serve(["/v1/config": { _ in
-            lock.lock()
-            fetches += 1
-            let n = fetches
-            lock.unlock()
-            if n == 1 { usleep(80_000) }
+            let version = coordination.respond()
             var body = Contract.fixture("config-ok").responseBody as! [String: Any]
             var forms = body["forms"] as! [[String: Any]]
-            forms[0]["version"] = n == 1 ? 2 : 9
+            forms[0]["version"] = version
             body["forms"] = forms
             return .json(200, body, headers: ["cache-control": "private, max-age=60"])
         }])

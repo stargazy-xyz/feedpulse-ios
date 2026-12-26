@@ -135,6 +135,28 @@ final class MemoryConfigStore: ConfigCacheStore, @unchecked Sendable {
     func save(_ cached: CachedConfig) { lock.lock(); value = cached; lock.unlock() }
 }
 
+/// 並行 config 取得テスト用。1 本目の応答は 2 本目が返るまでブロックし、後から完了する古い応答を再現する。
+final class ConfigFetchCoordination: @unchecked Sendable {
+    private let lock = NSLock()
+    private var fetches = 0
+    private let releaseSlow = DispatchSemaphore(value: 0)
+
+    func respond() -> Int {
+        lock.lock()
+        fetches += 1
+        let n = fetches
+        lock.unlock()
+        if n == 1 {
+            guard releaseSlow.wait(timeout: .now() + 5) == .success else {
+                fatalError("config fetch coordination timed out")
+            }
+            return 2
+        }
+        releaseSlow.signal()
+        return 9
+    }
+}
+
 // MARK: - 契約 fixture
 
 struct ContractFixture {
