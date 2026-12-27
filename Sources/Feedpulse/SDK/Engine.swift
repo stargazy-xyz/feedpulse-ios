@@ -54,9 +54,9 @@ actor FeedpulseEngine {
         let generation = configFetchGeneration
         do {
             let response = try await authorized(method: "GET", path: configPath)
-            guard generation == configFetchGeneration else {
-                if let cache { return .init(config: cache.config, isStale: false, error: nil) }
-                throw FeedpulseError.cancelled
+            // 前回値が無いうちは、古い要求の応答でも使う（上書きする値が無く、呼び出し側はキャンセルしていない）。
+            if generation != configFetchGeneration, let cache {
+                return .init(config: cache.config, isStale: false, error: nil)
             }
             guard let decoded = try? JSONDecoder().decode(FeedpulseConfig.self, from: response.body) else {
                 throw FeedpulseError.invalidResponse(status: response.status)
