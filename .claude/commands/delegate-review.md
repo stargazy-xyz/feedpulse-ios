@@ -6,6 +6,8 @@ Invoke OpenCodeReview (OCR) in delegation mode. OCR determines which files to re
 
 ## Workflow
 
+> Claude Code / Codex で実装したときの、プロバイダーモード（delegation mode）のレビューと ocr の対象外の文書のレビューは、`.agents/rules/ocr-cross-review.md` の割り当てを優先する。以下の `ocr-delegate-reviewer` / `ocr-excluded-reviewer` などの担当は、相手の CLI が使えないときの代替である（他のエージェントは変更なし）。
+
 ### Step 1: Preview
 
 ```bash
@@ -32,7 +34,7 @@ Pass the same `--from` / `--to` or `--commit` arguments used for preview. Omit t
 
 ### Step 3: Get Diffs and Review
 
-Delegate the diff reading and the review in Step 3 and later, including the direct review of Excluded files described in Step 4, to the `ocr-delegate-reviewer` subagent, which pins the model (Claude Code: Opus 5.6 / medium; Codex: GPT-6.1 Terra / medium; Gemini CLI / Antigravity: Gemini 3.8 Flash / medium). If the subagent is unavailable in the current environment, run the steps with the running model and state the model used in the report.
+Delegate the diff reading and the review in Step 3 and later, including the direct review of Excluded files described in Step 4, to the `ocr-delegate-reviewer` subagent, which pins the model (Claude Code: Opus 5.6 / medium; Codex: GPT-6.1 Terra / medium; Gemini CLI / Antigravity: Gemini 3.8 Flash / medium). If the subagent is unavailable in the current environment, run the steps with the running model and state the model used in the report.（Claude Code / Codex では代替時の担当。通常の担当は `.agents/rules/ocr-cross-review.md`）
 
 Choose the diff command using the mode and refs from Step 1. Use `git --no-pager` for every Git call during the review.
 
