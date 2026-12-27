@@ -23,6 +23,9 @@ actor FeedpulseEngine {
     private var configSendCount: UInt = 0
     /// キャッシュへ反映した応答の番号。これより前に送った要求の応答は反映しない。
     private var appliedConfigSend: UInt = 0
+    /// 成否を反映した要求の番号と、その失敗理由（成功なら nil）。キャッシュと同じく、より前に送った要求の成否では戻さない。
+    private var outcomeConfigSend: UInt = 0
+    private var configError: FeedpulseError?
     private var configResultCount: UInt = 0
 
     init(config: FeedpulseConfiguration, env: FeedpulseEnvironment = .init(), store: ConfigCacheStore? = nil) {
@@ -54,18 +57,16 @@ actor FeedpulseEngine {
     /// 通信に失敗したら前回値を返し、前回値も無いときだけ投げる。
     func loadConfig(force: Bool) async throws -> ConfigResult {
         if !force, let cache, Self.isFresh(cache, now: env.now()) {
-            return makeResult(cache.config)
+            return makeResult(cache.config, error: nil)
         }
-        let appliedAtStart = appliedConfigSend
+        let outcomeAtStart = outcomeConfigSend
         var sent: UInt = 0
         do {
             let response = try await authorized(method: "GET", path: configPath) {
                 configSendCount += 1
                 sent = configSendCount
             }
-            if sent < appliedConfigSend, let cache {
-                return makeResult(cache.config)
-            }
+            if sent < appliedConfigSend, let cache { return makeResult(cache.config) }
             guard let decoded = try? JSONDecoder().decode(FeedpulseConfig.self, from: response.body) else {
                 throw FeedpulseError.invalidResponse(status: response.status)
             }
@@ -73,19 +74,33 @@ actor FeedpulseEngine {
             appliedConfigSend = sent
             cache = fresh
             store.save(fresh)
+            recordOutcome(sent, error: nil)
             return makeResult(decoded)
         } catch let error as FeedpulseError {
             if case .cancelled = error { throw error }
-            guard let cache else { throw error }
-            // この取得の間に、より後に送った要求の応答が反映されていれば、前回値ではなく最新値。
-            if appliedConfigSend > max(sent, appliedAtStart) {
-                return makeResult(cache.config)
+            // 送信前の失敗（セッション取得など）は、この呼び出し中に他の成否が反映されていなければ最新の失敗として扱う。
+            if sent == 0, outcomeConfigSend == outcomeAtStart {
+                configSendCount += 1
+                sent = configSendCount
             }
-            return makeResult(cache.config, staleBecause: error)
+            recordOutcome(sent, error: error)
+            guard let cache else { throw error }
+            return makeResult(cache.config)
         }
     }
 
-    private func makeResult(_ config: FeedpulseConfig, staleBecause error: FeedpulseError? = nil) -> ConfigResult {
+    private func recordOutcome(_ sent: UInt, error: FeedpulseError?) {
+        guard sent > outcomeConfigSend else { return }
+        outcomeConfigSend = sent
+        configError = error
+    }
+
+    /// 通信を経た取得の結果。成否は、この呼び出しではなく最後に送った要求のものを返す。
+    private func makeResult(_ config: FeedpulseConfig) -> ConfigResult {
+        makeResult(config, error: configError)
+    }
+
+    private func makeResult(_ config: FeedpulseConfig, error: FeedpulseError?) -> ConfigResult {
         configResultCount += 1
         return .init(config: config, isStale: error != nil, error: error, revision: configResultCount)
     }
