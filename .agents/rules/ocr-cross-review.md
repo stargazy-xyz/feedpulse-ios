@@ -28,8 +28,6 @@ agents_md_when: ocr のコードレビュー（自分の差分の確認、PR の
 
 リポジトリのルートで実行する。まず、レビュー担当へ渡す入力をリポジトリの外に作る。指示文、`ocr delegate preview` と `ocr delegate rule` の出力、対象ファイル（対象外の文書を含む）の差分を入れる。`.env*`、鍵、認証情報などの秘密情報を含むファイルは入れず、`skipped` にして理由を書く。
 
-指示文には、変更の目的、要件、受け入れ条件も書く。このリポジトリの規約が `ocr delegate preview` に `-B <file>` などの指定を求めるときは同じ指定を付け、そのファイルの内容も入力に含める。API モードで実行したときの対象外の文書は、`ocr delegate preview` / `rule` の出力の代わりに、このリポジトリの API モードの手順で確定した除外一覧と、その文書の差分を入れる。API モードの手順は変えない。
-
 ```bash
 dir="$(mktemp -d)"
 cat > "$dir/input.md" <<'PROMPT'
@@ -40,6 +38,8 @@ ocr delegate rule <path>... >> "$dir/input.md"
 git --no-pager diff --no-ext-diff --no-textconv --no-color HEAD -- <path>... >> "$dir/input.md"
 ```
 
+リポジトリのルートに `REVIEW.md` があるときは、`preview` と `rule` の両方に `-B REVIEW.md` を付け、指摘の条件として `REVIEW.md` の内容も入力に入れる。実装の要求と受け入れ条件があれば、入力に書き添える。
+
 入力の作成と CLI の呼び出しは同じシェルで続けて実行する（`$dir` を引き継ぐため）。上は作業ツリーが対象の例で、未追跡ファイルは内容を追記する。どの対象指定でも、差分には秘密情報を含まないファイルのパスだけを `-- <path>...` で指定する。PR の範囲は `preview` / `rule` に `--from <base> --to <head>` を付けて差分を `git --no-pager diff --no-ext-diff --no-textconv --no-color <base>...<head> -- <path>...` で取り、単一コミットは `--commit <hash>` を付けて `git --no-pager show --no-ext-diff --no-textconv --no-color <hash> -- <path>...` で取る。
 
 Claude Code で実装した場合:
@@ -47,6 +47,8 @@ Claude Code で実装した場合:
 ```bash
 env -u CODEX_API_KEY codex exec --sandbox read-only --model gpt-6.1-terra --effort medium --ignore-user-config --ephemeral -o "$dir/review.md" - < "$dir/input.md"
 ```
+
+`--ignore-user-config` は、ユーザー設定の MCP サーバー（sandbox の外で動く）などをレビュー担当に持ち込まないための指定である。
 
 codex の版が古く `--effort` を受け付けないときは、`--effort medium` を `-c model_reasoning_effort=medium` に置き換える。レビュー本文は `$dir/review.md`。使われたモデルは、標準エラー出力の先頭にある `model:` の行で確認する。
 
@@ -58,12 +60,10 @@ env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN claude -p --model claude-sonnet
 
 レビュー本文は JSON の `.result`。使われたモデルは `.modelUsage` のキーで確認し、`.is_error` が `true` なら失敗とする。
 
-レビュー本文を取り込んだら、失敗した場合も含めて `$dir` の入力と結果を削除する。
-
 権限、sandbox、安全フックは緩めない。`--dangerously-` で始まるオプションや `read-only` 以外の `--sandbox` を使わず、設定や rules を変えず、sandbox の外で実行する承認を求めない。Codex の sandbox 内では `claude` が認証情報を読めず `Not logged in` で失敗することがあり、その場合は下の代替にする。
 
 ### 現行担当で代替するとき
 
-クラウド実行のとき、またはローカルで相手の CLI が無い、未認証、指定モデルが使えない、利用枠超過、接続失敗、sandbox や権限で実行できない、終了コードが 0 以外、出力が空のときは、実装者と同系統の現行担当で代替する。現行担当は、このリポジトリの `ocr-delegate-reviewer`（対象外の文書は `ocr-excluded-reviewer` など既存の担当）で、定義が無いか使えない環境では実行中のモデル。緩和して相手の CLI を動かそうとしない。
+クラウド実行のとき、またはローカルで相手の CLI が無い、未認証、指定モデルが使えない、利用枠超過、接続失敗、sandbox や権限で実行できない（入力や出力の一時ファイルを作れない場合を含む）、終了コードが 0 以外、出力が空のときは、実装者と同系統の現行担当で代替する。現行担当は、このリポジトリの `ocr-delegate-reviewer`（対象外の文書は `ocr-excluded-reviewer` など既存の担当）で、定義が無いか使えない環境では実行中のモデル。緩和して相手の CLI を動かそうとしない。
 
 レポートには、レビューした担当と使ったモデルを書く。モデルを出力で確認できなければそう書き、代替した場合はその理由を書く。
