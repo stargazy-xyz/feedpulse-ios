@@ -62,19 +62,31 @@ public final class FeedpulseClient: ObservableObject {
             publish(result)
             return result.config.forms
         } catch let error as FeedpulseError {
-            lastRefreshError = error
+            if case .cancelled = error {
+                lastRefreshError = error
+            } else {
+                // 投げる失敗も順序を守って公開する。後から送った要求の結果があればそちらを優先する。
+                let latest = await engine.latestConfigState()
+                publish(config: latest.config, error: latest.error, revision: latest.revision)
+            }
             throw error
         }
     }
 
     /// 取得結果を公開する。呼び出し元の再開が前後しても、公開済みより古い結果では巻き戻さない。
     func publish(_ result: FeedpulseEngine.ConfigResult) {
-        guard result.revision > publishedRevision else { return }
-        publishedRevision = result.revision
-        forms = result.config.forms
-        widget = result.config.widget
-        isStale = result.isStale
-        lastRefreshError = result.error
+        publish(config: result.config, error: result.error, revision: result.revision)
+    }
+
+    private func publish(config: FeedpulseConfig?, error: FeedpulseError?, revision: UInt) {
+        guard revision > publishedRevision else { return }
+        publishedRevision = revision
+        if let config {
+            forms = config.forms
+            widget = config.widget
+            isStale = error != nil
+        }
+        lastRefreshError = error
     }
 
     public func form(id: String) -> FeedpulseForm? { forms.first { $0.id == id } }

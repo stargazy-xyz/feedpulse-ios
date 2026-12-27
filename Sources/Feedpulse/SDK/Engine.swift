@@ -89,6 +89,12 @@ actor FeedpulseEngine {
         }
     }
 
+    /// 取得が投げたときに公開する最新の状態。前回値が一度も無ければ `config` は nil。
+    func latestConfigState() -> (config: FeedpulseConfig?, error: FeedpulseError?, revision: UInt) {
+        configResultCount += 1
+        return (cache?.config, configError, configResultCount)
+    }
+
     private func recordOutcome(_ sent: UInt, error: FeedpulseError?) {
         guard sent > outcomeConfigSend else { return }
         outcomeConfigSend = sent

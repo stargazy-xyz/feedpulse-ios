@@ -717,6 +717,27 @@ final class ReviewFixTests: XCTestCase {
         XCTAssertNotNil(h.client.lastRefreshError)
     }
 
+    func testOlderFailureWithoutCacheDoesNotReplaceNewerError() async throws {
+        let h = harness()
+        let server = GatedConfigServer([.json(400, ["error": "older"]), .json(400, ["error": "newer"])])
+        serve(server)
+        let first = Task { try await h.client.refresh(force: true) }
+        try await waitForConfigRequests(1, on: server)
+        let second = Task { try await h.client.refresh(force: true) }
+        try await waitForConfigRequests(2, on: server)
+        server.release(2)
+        do { _ = try await second.value; XCTFail() } catch {}
+        server.release(1)
+        do {
+            _ = try await first.value
+            XCTFail()
+        } catch FeedpulseError.api(let e) {
+            XCTAssertEqual(e.code, .unknown("older"))
+        }
+        guard case .api(let latest) = h.client.lastRefreshError else { return XCTFail("\(String(describing: h.client.lastRefreshError))") }
+        XCTAssertEqual(latest.code, .unknown("newer"))
+    }
+
     func testOlderConfigFetchFailureDoesNotMarkNewerResultStale() async throws {
         let h = harness()
         contract.serve()
