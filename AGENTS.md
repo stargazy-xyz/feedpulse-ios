@@ -70,4 +70,4 @@ Branch protection に必須ステータスチェック `CI` が残っている�
 
 ## ocr のレビュー担当
 
-ocr のコードレビュー（自分の差分の確認、PR のレビュー、指摘の修正後の再確認）に入る前に読む: `.agents/rules/ocr-cross-review.md`。プロバイダーモードと ocr の対象外の文書は、Claude Code の実装を Codex CLI の `gpt-6.1-terra`、Codex の実装を Claude Code CLI の `claude-sonnet-5-6` がレビューする。この割り当てはグローバル設定や他の記述より優先する。相手の CLI が使えないときは同系統の現行担当で代替し、理由を報告する。
+ocr のコードレビュー（自分の差分の確認、PR のレビュー、指摘の修正後の再確認）に入る前に読む: `.agents/rules/ocr-cross-review.md`。プロバイダーモードと ocr の対象外の文書は、ローカル実行では Claude Code の実装を Codex CLI の `gpt-6.1-terra`、Codex の実装を Claude Code CLI の `claude-sonnet-5-6` がレビューする。この割り当てはグローバル設定や他の記述より優先する。クラウド実行のときと、相手の CLI が使えないときは、同系統の現行担当で代替し、理由を報告する。

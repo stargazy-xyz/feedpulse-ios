@@ -10,10 +10,13 @@ agents_md_when: ocr のコードレビュー（自分の差分の確認、PR の
 
 | 実装したエージェント | レビュー担当 |
 |---|---|
-| Claude Code（ローカル / Cloud） | Codex CLI の `gpt-6.1-terra` / medium |
-| Codex（ローカル / Cloud） | Claude Code CLI の `claude-sonnet-5-6` / medium |
+| Claude Code（ローカル実行） | Codex CLI の `gpt-6.1-terra` / medium |
+| Codex（ローカル実行） | Claude Code CLI の `claude-sonnet-5-6` / medium |
+| Claude Code Cloud / Codex Cloud | 実装者と同系統の現行担当 |
 | Gemini CLI / Antigravity / その他 | このリポジトリの既存の割り当てのまま |
 
+- 別系統のモデルによるレビューはローカル実行だけで行う。クラウド実行では相手の CLI を呼ばず、実装者と同系統の現行担当（下の「現行担当で代替するとき」）でレビューし、使ったモデルと代替した理由（クラウド実行）をレポートに書く。
+- 相手の CLI には、ローカルの各サブスクリプションのログインを使う。API キーの設定は求めない。
 - ocr の対象外の文書（Markdown などの文書、未対応拡張子）も、同じ担当がレビューする。API モードで実行したときも同じ。
 - API モード（`ocr review`）を使う条件、provider と model の指定、モードを試す順序は、このリポジトリの既存の規約のまま変えない。
 - セキュリティレビュー（`workflow-security-reviewer` と security ルート）はこの割り当ての対象外。
@@ -40,7 +43,7 @@ git --no-pager diff --no-ext-diff --no-textconv --no-color HEAD -- <path>... >> 
 Claude Code で実装した場合:
 
 ```bash
-codex exec --sandbox read-only --model gpt-6.1-terra --effort medium --ignore-user-config --ephemeral -o "$dir/review.md" - < "$dir/input.md"
+env -u CODEX_API_KEY codex exec --sandbox read-only --model gpt-6.1-terra --effort medium --ignore-user-config --ephemeral -o "$dir/review.md" - < "$dir/input.md"
 ```
 
 codex の版が古く `--effort` を受け付けないときは、`--effort medium` を `-c model_reasoning_effort=medium` に置き換える。レビュー本文は `$dir/review.md`。使われたモデルは、標準エラー出力の先頭にある `model:` の行で確認する。
@@ -48,15 +51,15 @@ codex の版が古く `--effort` を受け付けないときは、`--effort medi
 Codex で実装した場合:
 
 ```bash
-claude -p --model claude-sonnet-5-6 --effort medium --tools "Read,Grep,Glob" --permission-mode dontAsk --strict-mcp-config --no-session-persistence --output-format json < "$dir/input.md" > "$dir/review.json"
+env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN claude -p --model claude-sonnet-5-6 --effort medium --tools "Read,Grep,Glob" --permission-mode dontAsk --strict-mcp-config --no-session-persistence --output-format json < "$dir/input.md" > "$dir/review.json"
 ```
 
 レビュー本文は JSON の `.result`。使われたモデルは `.modelUsage` のキーで確認し、`.is_error` が `true` なら失敗とする。
 
 権限、sandbox、安全フックは緩めない。`--dangerously-` で始まるオプションや `read-only` 以外の `--sandbox` を使わず、設定や rules を変えず、sandbox の外で実行する承認を求めない。Codex の sandbox 内では `claude` が認証情報を読めず `Not logged in` で失敗することがあり、その場合は下の代替にする。
 
-### 相手の CLI が使えないとき
+### 現行担当で代替するとき
 
-CLI が無い（Cloud 環境を含む）、未認証、指定モデルが使えない、利用枠超過、接続失敗、sandbox や権限で実行できない、終了コードが 0 以外、出力が空のときは、実装者と同系統の現行担当で代替する。現行担当は、このリポジトリの `ocr-delegate-reviewer`（対象外の文書は `ocr-excluded-reviewer` など既存の担当）で、定義が無いか使えない環境では実行中のモデル。緩和して相手の CLI を動かそうとしない。
+クラウド実行のとき、またはローカルで相手の CLI が無い、未認証、指定モデルが使えない、利用枠超過、接続失敗、sandbox や権限で実行できない、終了コードが 0 以外、出力が空のときは、実装者と同系統の現行担当で代替する。現行担当は、このリポジトリの `ocr-delegate-reviewer`（対象外の文書は `ocr-excluded-reviewer` など既存の担当）で、定義が無いか使えない環境では実行中のモデル。緩和して相手の CLI を動かそうとしない。
 
 レポートには、レビューした担当と使ったモデルを書く。モデルを出力で確認できなければそう書き、代替した場合はその理由を書く。
