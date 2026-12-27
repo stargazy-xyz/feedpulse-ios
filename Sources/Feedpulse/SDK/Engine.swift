@@ -8,6 +8,8 @@ actor FeedpulseEngine {
         var isStale: Bool
         /// 前回値を返した理由。
         var error: FeedpulseError?
+        /// `config` の新旧。反映した要求の送信番号（大きいほど新しい）。
+        var revision: UInt
     }
 
     private let config: FeedpulseConfiguration
@@ -17,6 +19,7 @@ actor FeedpulseEngine {
     private let env: FeedpulseEnvironment
     private var cache: CachedConfig?
     /// config の要求を送るたびに増える番号（再送も数える）。応答の新旧はこの番号で比べる。
+    /// 同時に送信中の要求がサーバーで処理される順は分からないので、送信順を新旧とみなす。
     private var configSendCount: UInt = 0
     /// キャッシュへ反映した応答の番号。これより前に送った要求の応答は反映しない。
     private var appliedConfigSend: UInt = 0
@@ -50,7 +53,7 @@ actor FeedpulseEngine {
     /// 通信に失敗したら前回値を返し、前回値も無いときだけ投げる。
     func loadConfig(force: Bool) async throws -> ConfigResult {
         if !force, let cache, Self.isFresh(cache, now: env.now()) {
-            return .init(config: cache.config, isStale: false, error: nil)
+            return .init(config: cache.config, isStale: false, error: nil, revision: appliedConfigSend)
         }
         let appliedAtStart = appliedConfigSend
         var sent: UInt = 0
@@ -59,7 +62,9 @@ actor FeedpulseEngine {
                 configSendCount += 1
                 sent = configSendCount
             }
-            if sent < appliedConfigSend, let cache { return .init(config: cache.config, isStale: false, error: nil) }
+            if sent < appliedConfigSend, let cache {
+                return .init(config: cache.config, isStale: false, error: nil, revision: appliedConfigSend)
+            }
             guard let decoded = try? JSONDecoder().decode(FeedpulseConfig.self, from: response.body) else {
                 throw FeedpulseError.invalidResponse(status: response.status)
             }
@@ -67,13 +72,15 @@ actor FeedpulseEngine {
             appliedConfigSend = sent
             cache = fresh
             store.save(fresh)
-            return .init(config: decoded, isStale: false, error: nil)
+            return .init(config: decoded, isStale: false, error: nil, revision: sent)
         } catch let error as FeedpulseError {
             if case .cancelled = error { throw error }
             guard let cache else { throw error }
             // この取得の間に、より後に送った要求の応答が反映されていれば、前回値ではなく最新値。
-            if appliedConfigSend > max(sent, appliedAtStart) { return .init(config: cache.config, isStale: false, error: nil) }
-            return .init(config: cache.config, isStale: true, error: error)
+            if appliedConfigSend > max(sent, appliedAtStart) {
+                return .init(config: cache.config, isStale: false, error: nil, revision: appliedConfigSend)
+            }
+            return .init(config: cache.config, isStale: true, error: error, revision: appliedConfigSend)
         }
     }
 

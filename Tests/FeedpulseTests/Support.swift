@@ -176,6 +176,9 @@ final class GatedConfigServer: @unchecked Sendable {
         return response
     }
 
+    /// 応答（とゲート）を割り当てた要求の数。
+    var assigned: Int { lock.lock(); defer { lock.unlock() }; return fetches }
+
     func release(_ n: Int) { gates[n - 1].signal() }
 }
 

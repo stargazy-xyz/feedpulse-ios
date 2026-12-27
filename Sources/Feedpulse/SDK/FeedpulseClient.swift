@@ -28,6 +28,7 @@ public final class FeedpulseClient: ObservableObject {
     private var identityToken: String?
     private var submittingCount = 0
     private var refreshingCount = 0
+    private var publishedRevision: UInt = 0
 
     public convenience init(configuration: FeedpulseConfiguration) {
         self.init(engine: FeedpulseEngine(config: configuration))
@@ -58,15 +59,22 @@ public final class FeedpulseClient: ObservableObject {
         }
         do {
             let result = try await engine.loadConfig(force: force)
-            forms = result.config.forms
-            widget = result.config.widget
-            isStale = result.isStale
-            lastRefreshError = result.error
+            publish(result)
             return result.config.forms
         } catch let error as FeedpulseError {
             lastRefreshError = error
             throw error
         }
+    }
+
+    /// 取得結果を公開する。呼び出し元の再開が前後しても、公開済みより古い結果では巻き戻さない。
+    func publish(_ result: FeedpulseEngine.ConfigResult) {
+        guard result.revision >= publishedRevision else { return }
+        publishedRevision = result.revision
+        forms = result.config.forms
+        widget = result.config.widget
+        isStale = result.isStale
+        lastRefreshError = result.error
     }
 
     public func form(id: String) -> FeedpulseForm? { forms.first { $0.id == id } }
@@ -108,10 +116,7 @@ public final class FeedpulseClient: ObservableObject {
         var validation = form.validate(submission.values)
         if !validation.isValid, !(await engine.hasFreshCachedConfig()) {
             let refreshed = try await engine.loadConfig(force: true)
-            forms = refreshed.config.forms
-            widget = refreshed.config.widget
-            isStale = refreshed.isStale
-            lastRefreshError = refreshed.error
+            publish(refreshed)
             if let latest = refreshed.config.forms.first(where: { $0.id == submission.formId }) {
                 form = latest
                 validation = latest.validate(submission.values)

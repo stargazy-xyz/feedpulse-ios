@@ -581,9 +581,9 @@ final class ReviewFixTests: XCTestCase {
         contract.serve(["/v1/config": { _ in server.respond() }])
     }
 
-    private func waitForConfigRequests(_ n: Int) async throws {
-        for _ in 0..<1000 where count("/v1/config") < n { try await Task.sleep(nanoseconds: 2_000_000) }
-        XCTAssertEqual(count("/v1/config"), n)
+    private func waitForConfigRequests(_ n: Int, on server: GatedConfigServer) async throws {
+        for _ in 0..<1000 where server.assigned < n { try await Task.sleep(nanoseconds: 2_000_000) }
+        XCTAssertEqual(server.assigned, n)
     }
 
     func testConcurrentRefreshWithEmptyCacheDoesNotThrowWhenOlderResponseArrivesFirst() async throws {
@@ -592,9 +592,9 @@ final class ReviewFixTests: XCTestCase {
         let server = GatedConfigServer([GatedConfigServer.config(version: 2), GatedConfigServer.config(version: 9)])
         serve(server)
         let first = Task { try await h.client.refresh(force: true) }
-        try await waitForConfigRequests(1)
+        try await waitForConfigRequests(1, on: server)
         let second = Task { try await h.client.refresh(force: true) }
-        try await waitForConfigRequests(2)
+        try await waitForConfigRequests(2, on: server)
         server.release(1)
         let older = try await first.value
         server.release(2)
@@ -612,14 +612,25 @@ final class ReviewFixTests: XCTestCase {
         serve(server)
         let submission = { FeedpulseSubmission(formId: self.contract.formId, values: ["title": "t", "severity": "low"]) }
         let first = Task { try await h.client.submit(submission()) }
-        try await waitForConfigRequests(1)
+        try await waitForConfigRequests(1, on: server)
         let second = Task { try await h.client.submit(submission()) }
-        try await waitForConfigRequests(2)
+        try await waitForConfigRequests(2, on: server)
         server.release(1)
         _ = try await first.value
         server.release(2)
         _ = try await second.value
         XCTAssertEqual(count("/v1/submit"), 2)
+    }
+
+    func testPublishingAnOlderResultLateDoesNotRollBack() {
+        let h = harness()
+        func result(version: Int, revision: UInt) -> FeedpulseEngine.ConfigResult {
+            let config = try! JSONDecoder().decode(FeedpulseConfig.self, from: GatedConfigServer.config(version: version).body)
+            return .init(config: config, isStale: false, error: nil, revision: revision)
+        }
+        h.client.publish(result(version: 9, revision: 2))
+        h.client.publish(result(version: 2, revision: 1))
+        XCTAssertEqual(h.client.forms.first?.version, 9)
     }
 
     func testConcurrentConfigFetchesIgnoreOlderResponse() async throws {
@@ -628,9 +639,9 @@ final class ReviewFixTests: XCTestCase {
         let server = GatedConfigServer([GatedConfigServer.config(version: 2), GatedConfigServer.config(version: 9)])
         serve(server)
         let first = Task { try await h.client.refresh(force: true) }
-        try await waitForConfigRequests(1)
+        try await waitForConfigRequests(1, on: server)
         let second = Task { try await h.client.refresh(force: true) }
-        try await waitForConfigRequests(2)
+        try await waitForConfigRequests(2, on: server)
         server.release(2)
         _ = try await second.value
         server.release(1)
@@ -646,11 +657,11 @@ final class ReviewFixTests: XCTestCase {
         let server = GatedConfigServer([.json(503, ["error": "internal"]), GatedConfigServer.config(version: 2), GatedConfigServer.config(version: 9)])
         serve(server)
         let first = Task { try await h.client.refresh(force: true) }
-        try await waitForConfigRequests(1)
+        try await waitForConfigRequests(1, on: server)
         let second = Task { try await h.client.refresh(force: true) }
-        try await waitForConfigRequests(2)
+        try await waitForConfigRequests(2, on: server)
         server.release(1)
-        try await waitForConfigRequests(3)
+        try await waitForConfigRequests(3, on: server)
         server.release(2)
         _ = try await second.value
         server.release(3)
@@ -666,9 +677,9 @@ final class ReviewFixTests: XCTestCase {
         let server = GatedConfigServer([.json(400, ["error": "bad_request"]), GatedConfigServer.config(version: 9)])
         serve(server)
         let first = Task { try await h.client.refresh(force: true) }
-        try await waitForConfigRequests(1)
+        try await waitForConfigRequests(1, on: server)
         let second = Task { try await h.client.refresh(force: true) }
-        try await waitForConfigRequests(2)
+        try await waitForConfigRequests(2, on: server)
         server.release(2)
         _ = try await second.value
         server.release(1)
