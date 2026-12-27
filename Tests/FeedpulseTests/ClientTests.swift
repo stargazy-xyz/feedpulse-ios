@@ -738,6 +738,27 @@ final class ReviewFixTests: XCTestCase {
         XCTAssertEqual(latest.code, .unknown("newer"))
     }
 
+    func testLateOlderResponseDoesNotRestoreFailureClearedByCacheHit() async throws {
+        let h = harness()
+        contract.serve()
+        try await h.client.refresh()
+        let server = GatedConfigServer([GatedConfigServer.config(version: 9), .json(400, ["error": "bad_request"])])
+        serve(server)
+        let first = Task { try await h.client.refresh(force: true) }
+        try await waitForConfigRequests(1, on: server)
+        let second = Task { try await h.client.refresh(force: true) }
+        try await waitForConfigRequests(2, on: server)
+        server.release(2)
+        _ = try await second.value
+        XCTAssertTrue(h.client.isStale)
+        try await h.client.refresh()
+        XCTAssertFalse(h.client.isStale)
+        server.release(1)
+        _ = try await first.value
+        XCTAssertFalse(h.client.isStale)
+        XCTAssertNil(h.client.lastRefreshError)
+    }
+
     func testOlderConfigFetchFailureDoesNotMarkNewerResultStale() async throws {
         let h = harness()
         contract.serve()

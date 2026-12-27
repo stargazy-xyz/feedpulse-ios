@@ -57,6 +57,8 @@ actor FeedpulseEngine {
     /// 通信に失敗したら前回値を返し、前回値も無いときだけ投げる。
     func loadConfig(force: Bool) async throws -> ConfigResult {
         if !force, let cache, Self.isFresh(cache, now: env.now()) {
+            // 鮮度内は成功として扱う。遅れて届く古い応答が、前の失敗を公開し直さないようにする。
+            configError = nil
             return makeResult(cache.config, error: nil)
         }
         let outcomeAtStart = outcomeConfigSend
