@@ -40,7 +40,8 @@ public final class FeedpulseClient: ObservableObject {
     }
 
     private func loadCachedForms() async {
-        guard forms.isEmpty, let cached = await engine.cachedConfig else { return }
+        // 読み込みを待つ間に取得結果が公開されていたら、そちらを残す。
+        guard let cached = await engine.cachedConfig, publishedRevision == 0 else { return }
         forms = cached.forms
         widget = cached.widget
     }
@@ -62,13 +63,11 @@ public final class FeedpulseClient: ObservableObject {
             publish(result)
             return result.config.forms
         } catch let error as FeedpulseError {
-            if case .cancelled = error {
-                lastRefreshError = error
-            } else {
-                // 投げる失敗も順序を守って公開する。後から送った要求の結果があればそちらを優先する。
-                let latest = await engine.latestConfigState()
-                publish(config: latest.config, error: latest.error, revision: latest.revision)
-            }
+            // 投げる失敗も順序を守って公開する。後から送った要求の結果があればそちらを優先する。
+            let latest = await engine.latestConfigState()
+            publish(config: latest.config, error: latest.error, revision: latest.revision)
+            // 呼び出し側のキャンセルは取得の成否ではないので、そのまま理由にする。
+            if case .cancelled = error { lastRefreshError = error }
             throw error
         }
     }

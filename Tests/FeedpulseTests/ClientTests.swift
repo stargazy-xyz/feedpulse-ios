@@ -759,6 +759,40 @@ final class ReviewFixTests: XCTestCase {
         XCTAssertNil(h.client.lastRefreshError)
     }
 
+    private func emptyResult(revision: UInt) -> FeedpulseEngine.ConfigResult {
+        var config = try! JSONDecoder().decode(FeedpulseConfig.self, from: GatedConfigServer.config(version: 1).body)
+        config.forms = []
+        return .init(config: config, isStale: false, error: nil, revision: revision)
+    }
+
+    func testCancelledRefreshIsNotOverwrittenByEarlierResult() async throws {
+        let h = harness()
+        contract.serve()
+        try await h.client.refresh()
+        let server = GatedConfigServer([GatedConfigServer.config(version: 9)])
+        serve(server)
+        let task = Task { try await h.client.refresh(force: true) }
+        try await waitForConfigRequests(1, on: server)
+        task.cancel()
+        do { _ = try await task.value; XCTFail() } catch {}
+        server.release(1)
+        // 最初の取得（revision 1）より後、キャンセルより前に作られた結果が遅れて公開される。
+        h.client.publish(emptyResult(revision: 2))
+        XCTAssertEqual(h.client.lastRefreshError, .cancelled)
+        XCTAssertFalse(h.client.forms.isEmpty)
+    }
+
+    func testCachedFormsLoadedAfterAFetchResultDoNotReplaceIt() async throws {
+        let store = MemoryConfigStore()
+        contract.serve()
+        try await harness(store: store).client.refresh()
+        let h = harness(store: store)
+        // init が起こしたキャッシュ読み込みより先に公開する。
+        h.client.publish(emptyResult(revision: 1))
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertTrue(h.client.forms.isEmpty)
+    }
+
     func testOlderConfigFetchFailureDoesNotMarkNewerResultStale() async throws {
         let h = harness()
         contract.serve()
