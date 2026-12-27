@@ -285,7 +285,7 @@ final class ClientTests: XCTestCase {
             }])
         }
         let target = FeedpulseTarget(screen: "Checkout", id: "pay", path: nil, label: "Pay")
-        let values = ["title": "t", "severity": "low"]
+        let values: [String: FeedpulseValue] = ["title": "t", "severity": "low"]
         for allowsTarget in [false, nil] as [Bool?] {
             serve(allowTarget: allowsTarget)
             let config = FeedpulseConfiguration(
