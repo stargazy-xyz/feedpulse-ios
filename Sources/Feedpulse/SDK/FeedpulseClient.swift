@@ -69,7 +69,7 @@ public final class FeedpulseClient: ObservableObject {
 
     /// 取得結果を公開する。呼び出し元の再開が前後しても、公開済みより古い結果では巻き戻さない。
     func publish(_ result: FeedpulseEngine.ConfigResult) {
-        guard result.revision >= publishedRevision else { return }
+        guard result.revision > publishedRevision else { return }
         publishedRevision = result.revision
         forms = result.config.forms
         widget = result.config.widget

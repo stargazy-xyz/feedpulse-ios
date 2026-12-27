@@ -624,13 +624,15 @@ final class ReviewFixTests: XCTestCase {
 
     func testPublishingAnOlderResultLateDoesNotRollBack() {
         let h = harness()
-        func result(version: Int, revision: UInt) -> FeedpulseEngine.ConfigResult {
+        func result(version: Int, revision: UInt, error: FeedpulseError? = nil) -> FeedpulseEngine.ConfigResult {
             let config = try! JSONDecoder().decode(FeedpulseConfig.self, from: GatedConfigServer.config(version: version).body)
-            return .init(config: config, isStale: false, error: nil, revision: revision)
+            return .init(config: config, isStale: error != nil, error: error, revision: revision)
         }
         h.client.publish(result(version: 9, revision: 2))
-        h.client.publish(result(version: 2, revision: 1))
+        h.client.publish(result(version: 2, revision: 1, error: .network("old")))
         XCTAssertEqual(h.client.forms.first?.version, 9)
+        XCTAssertFalse(h.client.isStale)
+        XCTAssertNil(h.client.lastRefreshError)
     }
 
     func testConcurrentConfigFetchesIgnoreOlderResponse() async throws {
