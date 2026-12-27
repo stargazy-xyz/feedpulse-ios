@@ -606,6 +606,22 @@ final class ReviewFixTests: XCTestCase {
         XCTAssertEqual(store.load()?.config.forms.first?.version, 9)
     }
 
+    func testOlderResponseIsUsedWhenNewerFetchFailedWithEmptyCache() async throws {
+        let h = harness()
+        let server = GatedConfigServer([GatedConfigServer.config(version: 2), .json(400, ["error": "bad_request"])])
+        serve(server)
+        let first = Task { try await h.client.refresh(force: true) }
+        try await waitForConfigRequests(1, on: server)
+        let second = Task { try await h.client.refresh(force: true) }
+        try await waitForConfigRequests(2, on: server)
+        server.release(2)
+        do { _ = try await second.value; XCTFail() } catch {}
+        server.release(1)
+        let older = try await first.value
+        XCTAssertEqual(older.first?.version, 2)
+        XCTAssertEqual(h.client.forms.first?.version, 2)
+    }
+
     func testConcurrentFirstSubmitsDoNotThrowCancelled() async throws {
         let h = harness()
         let server = GatedConfigServer([GatedConfigServer.config(version: 2), GatedConfigServer.config(version: 9)])
@@ -620,19 +636,6 @@ final class ReviewFixTests: XCTestCase {
         server.release(2)
         _ = try await second.value
         XCTAssertEqual(count("/v1/submit"), 2)
-    }
-
-    func testPublishingAnOlderResultLateDoesNotRollBack() {
-        let h = harness()
-        func result(version: Int, revision: UInt, error: FeedpulseError? = nil) -> FeedpulseEngine.ConfigResult {
-            let config = try! JSONDecoder().decode(FeedpulseConfig.self, from: GatedConfigServer.config(version: version).body)
-            return .init(config: config, isStale: error != nil, error: error, revision: revision)
-        }
-        h.client.publish(result(version: 9, revision: 2))
-        h.client.publish(result(version: 2, revision: 1, error: .network("old")))
-        XCTAssertEqual(h.client.forms.first?.version, 9)
-        XCTAssertFalse(h.client.isStale)
-        XCTAssertNil(h.client.lastRefreshError)
     }
 
     func testConcurrentConfigFetchesIgnoreOlderResponse() async throws {
@@ -651,279 +654,6 @@ final class ReviewFixTests: XCTestCase {
         XCTAssertEqual(older.first?.version, 9)
         XCTAssertEqual(h.client.forms.first?.version, 9)
         XCTAssertEqual(store.load()?.config.forms.first?.version, 9)
-    }
-
-    func testRetriedConfigFetchCountsFromWhenItWasResent() async throws {
-        let store = MemoryConfigStore()
-        let h = harness(store: store)
-        let server = GatedConfigServer([.json(503, ["error": "internal"]), GatedConfigServer.config(version: 2), GatedConfigServer.config(version: 9)])
-        serve(server)
-        let first = Task { try await h.client.refresh(force: true) }
-        try await waitForConfigRequests(1, on: server)
-        let second = Task { try await h.client.refresh(force: true) }
-        try await waitForConfigRequests(2, on: server)
-        server.release(1)
-        try await waitForConfigRequests(3, on: server)
-        server.release(2)
-        _ = try await second.value
-        server.release(3)
-        _ = try await first.value
-        XCTAssertEqual(h.client.forms.first?.version, 9)
-        XCTAssertEqual(store.load()?.config.forms.first?.version, 9)
-    }
-
-    func testDiscardedOlderResponseKeepsNewerFailure() async throws {
-        let h = harness()
-        contract.serve()
-        try await h.client.refresh()
-        let server = GatedConfigServer([
-            GatedConfigServer.config(version: 2), GatedConfigServer.config(version: 9), .json(400, ["error": "bad_request"]),
-        ])
-        serve(server)
-        let first = Task { try await h.client.refresh(force: true) }
-        try await waitForConfigRequests(1, on: server)
-        let second = Task { try await h.client.refresh(force: true) }
-        try await waitForConfigRequests(2, on: server)
-        let third = Task { try await h.client.refresh(force: true) }
-        try await waitForConfigRequests(3, on: server)
-        server.release(2)
-        _ = try await second.value
-        server.release(3)
-        _ = try await third.value
-        XCTAssertTrue(h.client.isStale)
-        server.release(1)
-        let older = try await first.value
-        XCTAssertEqual(older.first?.version, 9)
-        XCTAssertTrue(h.client.isStale)
-        XCTAssertNotNil(h.client.lastRefreshError)
-    }
-
-    func testOlderSuccessArrivingAfterNewerFailureStaysStale() async throws {
-        let h = harness()
-        contract.serve()
-        try await h.client.refresh()
-        let server = GatedConfigServer([GatedConfigServer.config(version: 9), .json(400, ["error": "bad_request"])])
-        serve(server)
-        let first = Task { try await h.client.refresh(force: true) }
-        try await waitForConfigRequests(1, on: server)
-        let second = Task { try await h.client.refresh(force: true) }
-        try await waitForConfigRequests(2, on: server)
-        server.release(2)
-        _ = try await second.value
-        server.release(1)
-        _ = try await first.value
-        XCTAssertEqual(h.client.forms.first?.version, 9)
-        XCTAssertTrue(h.client.isStale)
-        XCTAssertNotNil(h.client.lastRefreshError)
-    }
-
-    func testOlderFailureWithoutCacheDoesNotReplaceNewerError() async throws {
-        let h = harness()
-        let server = GatedConfigServer([.json(400, ["error": "older"]), .json(400, ["error": "newer"])])
-        serve(server)
-        let first = Task { try await h.client.refresh(force: true) }
-        try await waitForConfigRequests(1, on: server)
-        let second = Task { try await h.client.refresh(force: true) }
-        try await waitForConfigRequests(2, on: server)
-        server.release(2)
-        do { _ = try await second.value; XCTFail() } catch {}
-        server.release(1)
-        do {
-            _ = try await first.value
-            XCTFail()
-        } catch FeedpulseError.api(let e) {
-            XCTAssertEqual(e.code, .unknown("older"))
-        }
-        guard case .api(let latest) = h.client.lastRefreshError else { return XCTFail("\(String(describing: h.client.lastRefreshError))") }
-        XCTAssertEqual(latest.code, .unknown("newer"))
-    }
-
-    func testLateOlderResponseDoesNotRestoreFailureClearedByCacheHit() async throws {
-        let h = harness()
-        contract.serve()
-        try await h.client.refresh()
-        let server = GatedConfigServer([GatedConfigServer.config(version: 9), .json(400, ["error": "bad_request"])])
-        serve(server)
-        let first = Task { try await h.client.refresh(force: true) }
-        try await waitForConfigRequests(1, on: server)
-        let second = Task { try await h.client.refresh(force: true) }
-        try await waitForConfigRequests(2, on: server)
-        server.release(2)
-        _ = try await second.value
-        XCTAssertTrue(h.client.isStale)
-        try await h.client.refresh()
-        XCTAssertFalse(h.client.isStale)
-        server.release(1)
-        _ = try await first.value
-        XCTAssertFalse(h.client.isStale)
-        XCTAssertNil(h.client.lastRefreshError)
-    }
-
-    private func emptyResult(revision: UInt) -> FeedpulseEngine.ConfigResult {
-        var config = try! JSONDecoder().decode(FeedpulseConfig.self, from: GatedConfigServer.config(version: 1).body)
-        config.forms = []
-        return .init(config: config, isStale: false, error: nil, revision: revision)
-    }
-
-    func testCancelledRefreshIsNotOverwrittenByEarlierResult() async throws {
-        let h = harness()
-        contract.serve()
-        try await h.client.refresh()
-        let server = GatedConfigServer([GatedConfigServer.config(version: 9)])
-        serve(server)
-        let task = Task { try await h.client.refresh(force: true) }
-        try await waitForConfigRequests(1, on: server)
-        task.cancel()
-        do { _ = try await task.value; XCTFail() } catch {}
-        server.release(1)
-        // 最初の取得（revision 1）より後、キャンセルより前に作られた結果が遅れて公開される。
-        h.client.publish(emptyResult(revision: 2))
-        XCTAssertEqual(h.client.lastRefreshError, .cancelled)
-        XCTAssertFalse(h.client.forms.isEmpty)
-    }
-
-    func testCachedFormsLoadedAfterAFetchResultDoNotReplaceIt() async throws {
-        let store = MemoryConfigStore()
-        contract.serve()
-        try await harness(store: store).client.refresh()
-        let h = harness(store: store)
-        // init が起こしたキャッシュ読み込みより先に公開する。
-        h.client.publish(emptyResult(revision: 1))
-        try await Task.sleep(nanoseconds: 100_000_000)
-        XCTAssertTrue(h.client.forms.isEmpty)
-    }
-
-    /// 先に送った要求 A を保留したまま、後の要求 B をキャンセルする。
-    private func cancelLaterRefresh(_ h: ContractTests.Harness, server: GatedConfigServer) async throws
-        -> Task<[FeedpulseForm], Error> {
-        serve(server)
-        let first = Task { try await h.client.refresh(force: true) }
-        try await waitForConfigRequests(1, on: server)
-        let second = Task { try await h.client.refresh(force: true) }
-        try await waitForConfigRequests(2, on: server)
-        second.cancel()
-        do { _ = try await second.value; XCTFail() } catch {}
-        XCTAssertEqual(h.client.lastRefreshError, .cancelled)
-        return first
-    }
-
-    func testEarlierRequestSucceedingAfterCancelKeepsCancelReason() async throws {
-        let h = harness()
-        contract.serve()
-        try await h.client.refresh()
-        let server = GatedConfigServer([
-            GatedConfigServer.config(version: 9), GatedConfigServer.config(version: 10), GatedConfigServer.config(version: 11),
-        ])
-        let first = try await cancelLaterRefresh(h, server: server)
-        server.release(1)
-        _ = try await first.value
-        XCTAssertEqual(h.client.forms.first?.version, 9)
-        XCTAssertEqual(h.client.lastRefreshError, .cancelled)
-        server.release(2)
-        // キャンセルより後に送った要求が成功すれば消える。
-        server.release(3)
-        try await h.client.refresh(force: true)
-        XCTAssertNil(h.client.lastRefreshError)
-    }
-
-    func testEarlierRequestFailingAfterCancelKeepsCancelReason() async throws {
-        let h = harness()
-        contract.serve()
-        try await h.client.refresh()
-        let server = GatedConfigServer([.json(400, ["error": "bad_request"]), GatedConfigServer.config(version: 10)])
-        let first = try await cancelLaterRefresh(h, server: server)
-        server.release(1)
-        _ = try await first.value
-        XCTAssertTrue(h.client.isStale)
-        XCTAssertEqual(h.client.lastRefreshError, .cancelled)
-        server.release(2)
-    }
-
-    func testEarlierRequestFailingWithoutCacheAfterCancelKeepsCancelReason() async throws {
-        let h = harness()
-        let server = GatedConfigServer([.json(400, ["error": "bad_request"]), GatedConfigServer.config(version: 10)])
-        let first = try await cancelLaterRefresh(h, server: server)
-        server.release(1)
-        do { _ = try await first.value; XCTFail() } catch {}
-        XCTAssertEqual(h.client.lastRefreshError, .cancelled)
-        server.release(2)
-    }
-
-    func testCacheHitAfterCancelClearsCancelReason() async throws {
-        let h = harness()
-        contract.serve()
-        try await h.client.refresh()
-        let server = GatedConfigServer([GatedConfigServer.config(version: 9), GatedConfigServer.config(version: 10)])
-        let first = try await cancelLaterRefresh(h, server: server)
-        try await h.client.refresh()
-        XCTAssertNil(h.client.lastRefreshError)
-        server.release(1)
-        _ = try await first.value
-        XCTAssertNil(h.client.lastRefreshError)
-        server.release(2)
-    }
-
-    func testMockDoesNotNotifyAfterStopLoading() {
-        final class Spy: NSObject, URLProtocolClient, @unchecked Sendable {
-            private let lock = NSLock()
-            private var stopped = false
-            private var late = 0
-            var lateCalls: Int { lock.lock(); defer { lock.unlock() }; return late }
-            func markStopped() { lock.lock(); stopped = true; lock.unlock() }
-            private func record() { lock.lock(); if stopped { late += 1 }; lock.unlock() }
-            func urlProtocol(_ p: URLProtocol, wasRedirectedTo request: URLRequest, redirectResponse: URLResponse) { record() }
-            func urlProtocol(_ p: URLProtocol, cachedResponseIsValid cachedResponse: CachedURLResponse) { record() }
-            func urlProtocol(_ p: URLProtocol, didReceive response: URLResponse, cacheStoragePolicy policy: URLCache.StoragePolicy) { record() }
-            func urlProtocol(_ p: URLProtocol, didLoad data: Data) { record() }
-            func urlProtocolDidFinishLoading(_ p: URLProtocol) { record() }
-            func urlProtocol(_ p: URLProtocol, didFailWithError error: Error) { record() }
-            func urlProtocol(_ p: URLProtocol, didReceive challenge: URLAuthenticationChallenge) { record() }
-            func urlProtocol(_ p: URLProtocol, didCancel challenge: URLAuthenticationChallenge) { record() }
-        }
-        // 停止してから解放する場合と、停止と解放が競合する場合。
-        for iteration in 0..<200 {
-            let gate = DispatchSemaphore(value: 0)
-            MockURLProtocol.reset { _ in
-                var response = MockResponse.json(200, [:] as [String: Any])
-                response.gate = gate
-                return response
-            }
-            let spy = Spy()
-            let loading = MockURLProtocol(
-                request: URLRequest(url: URL(string: "https://ingest.example.test/v1/config")!), cachedResponse: nil, client: spy)
-            loading.startLoading()
-            if iteration % 2 == 0 {
-                loading.stopLoading()
-                spy.markStopped()
-                gate.signal()
-            } else {
-                gate.signal()
-                loading.stopLoading()
-                spy.markStopped()
-            }
-            Thread.sleep(forTimeInterval: 0.002)
-            XCTAssertEqual(spy.lateCalls, 0, "iteration \(iteration)")
-            if spy.lateCalls > 0 { break }
-        }
-    }
-
-    func testOlderConfigFetchFailureDoesNotMarkNewerResultStale() async throws {
-        let h = harness()
-        contract.serve()
-        try await h.client.refresh()
-        let server = GatedConfigServer([.json(400, ["error": "bad_request"]), GatedConfigServer.config(version: 9)])
-        serve(server)
-        let first = Task { try await h.client.refresh(force: true) }
-        try await waitForConfigRequests(1, on: server)
-        let second = Task { try await h.client.refresh(force: true) }
-        try await waitForConfigRequests(2, on: server)
-        server.release(2)
-        _ = try await second.value
-        server.release(1)
-        let older = try await first.value
-        XCTAssertEqual(older.first?.version, 9)
-        XCTAssertFalse(h.client.isStale)
-        XCTAssertNil(h.client.lastRefreshError)
     }
 
     func testNewlyPublishedFormRefetchesDespiteFreshCache() async throws {

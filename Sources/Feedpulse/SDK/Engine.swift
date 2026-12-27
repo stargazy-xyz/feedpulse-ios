@@ -8,10 +8,6 @@ actor FeedpulseEngine {
         var isStale: Bool
         /// 前回値を返した理由。
         var error: FeedpulseError?
-        /// 結果を作った順（大きいほど新しい）。キャッシュは新しい方へしか進まないので、公開の新旧もこれで比べる。
-        var revision: UInt
-        /// 成否を返した要求の送信番号。鮮度内キャッシュは通信しない新しい結果なので最大値。
-        var send: UInt = .max
     }
 
     private let config: FeedpulseConfiguration
@@ -20,15 +16,8 @@ actor FeedpulseEngine {
     private let store: ConfigCacheStore
     private let env: FeedpulseEnvironment
     private var cache: CachedConfig?
-    /// config の要求を送るたびに増える番号（再送も数える）。応答の新旧はこの番号で比べる。
-    /// 同時に送信中の要求がサーバーで処理される順は分からないので、送信順を新旧とみなす。
-    private var configSendCount: UInt = 0
-    /// キャッシュへ反映した応答の番号。これより前に送った要求の応答は反映しない。
-    private var appliedConfigSend: UInt = 0
-    /// 成否を反映した要求の番号と、その失敗理由（成功なら nil）。キャッシュと同じく、より前に送った要求の成否では戻さない。
-    private var outcomeConfigSend: UInt = 0
-    private var configError: FeedpulseError?
-    private var configResultCount: UInt = 0
+    /// 並行した config 取得のうち、最新の要求だけをキャッシュへ反映する。
+    private var configFetchGeneration: UInt = 0
 
     init(config: FeedpulseConfiguration, env: FeedpulseEnvironment = .init(), store: ConfigCacheStore? = nil) {
         let urlSession: URLSession
@@ -59,61 +48,28 @@ actor FeedpulseEngine {
     /// 通信に失敗したら前回値を返し、前回値も無いときだけ投げる。
     func loadConfig(force: Bool) async throws -> ConfigResult {
         if !force, let cache, Self.isFresh(cache, now: env.now()) {
-            // 鮮度内は成功として扱う。遅れて届く古い応答が、前の失敗を公開し直さないようにする。
-            configError = nil
-            return makeResult(cache.config, error: nil, send: .max)
+            return .init(config: cache.config, isStale: false, error: nil)
         }
-        let outcomeAtStart = outcomeConfigSend
-        var sent: UInt = 0
+        configFetchGeneration &+= 1
+        let generation = configFetchGeneration
         do {
-            let response = try await authorized(method: "GET", path: configPath) {
-                configSendCount += 1
-                sent = configSendCount
+            let response = try await authorized(method: "GET", path: configPath)
+            // 前回値が無いうちは、古い要求の応答でも使う（上書きする値が無く、呼び出し側はキャンセルしていない）。
+            if generation != configFetchGeneration, let cache {
+                return .init(config: cache.config, isStale: false, error: nil)
             }
-            if sent < appliedConfigSend, let cache { return makeResult(cache.config) }
             guard let decoded = try? JSONDecoder().decode(FeedpulseConfig.self, from: response.body) else {
                 throw FeedpulseError.invalidResponse(status: response.status)
             }
             let fresh = CachedConfig(config: decoded, fetchedAt: env.now(), ttl: CacheControl.maxAge(response.headers["cache-control"]))
-            appliedConfigSend = sent
             cache = fresh
             store.save(fresh)
-            recordOutcome(sent, error: nil)
-            return makeResult(decoded)
+            return .init(config: decoded, isStale: false, error: nil)
         } catch let error as FeedpulseError {
             if case .cancelled = error { throw error }
-            // 送信前の失敗（セッション取得など）は、この呼び出し中に他の成否が反映されていなければ最新の失敗として扱う。
-            if sent == 0, outcomeConfigSend == outcomeAtStart {
-                configSendCount += 1
-                sent = configSendCount
-            }
-            recordOutcome(sent, error: error)
-            guard let cache else { throw error }
-            return makeResult(cache.config)
+            if let cache { return .init(config: cache.config, isStale: true, error: error) }
+            throw error
         }
-    }
-
-    /// 取得が投げたときに公開する最新の状態。前回値が一度も無ければ `config` は nil。
-    /// `sendCount` はこれまでに送った要求の数。
-    func latestConfigState() -> (config: FeedpulseConfig?, error: FeedpulseError?, revision: UInt, send: UInt, sendCount: UInt) {
-        configResultCount += 1
-        return (cache?.config, configError, configResultCount, outcomeConfigSend, configSendCount)
-    }
-
-    private func recordOutcome(_ sent: UInt, error: FeedpulseError?) {
-        guard sent > outcomeConfigSend else { return }
-        outcomeConfigSend = sent
-        configError = error
-    }
-
-    /// 通信を経た取得の結果。成否は、この呼び出しではなく最後に送った要求のものを返す。
-    private func makeResult(_ config: FeedpulseConfig) -> ConfigResult {
-        makeResult(config, error: configError, send: outcomeConfigSend)
-    }
-
-    private func makeResult(_ config: FeedpulseConfig, error: FeedpulseError?, send: UInt) -> ConfigResult {
-        configResultCount += 1
-        return .init(config: config, isStale: error != nil, error: error, revision: configResultCount, send: send)
     }
 
     /// ttl が負・NaN のキャッシュ（壊れたファイル）は鮮度内として扱わない。
@@ -209,16 +165,12 @@ actor FeedpulseEngine {
     /// Bearer を付けて送る。再送（ネットワークエラー・429・5xx）はこの 1 リクエストだけに掛ける
     /// （セッション取得は `SessionManager` が自分で再送するので、二重に掛けない）。
     /// `invalid_session` なら 1 回だけセッションを取り直して同じ内容を送り直す。
-    /// `willSend` は送信（再送を含む）の直前に呼ぶ。
-    private func authorized(
-        method: String, path: String, body: Data? = nil, willSend: () -> Void = {}
-    ) async throws -> HTTPResponse {
+    private func authorized(method: String, path: String, body: Data? = nil) async throws -> HTTPResponse {
         var token = try await sessions.token()
         var refreshed = false
         while true {
             do {
                 return try await retrier.run {
-                    willSend()
                     let response = try await self.transport.send(
                         method: method, path: path,
                         headers: ["X-FeedPulse-Platform": "ios", "Authorization": "Bearer \(token)"],

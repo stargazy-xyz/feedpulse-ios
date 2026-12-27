@@ -28,9 +28,6 @@ public final class FeedpulseClient: ObservableObject {
     private var identityToken: String?
     private var submittingCount = 0
     private var refreshingCount = 0
-    private var publishedRevision: UInt = 0
-    /// 直近のキャンセル時点で送っていた要求の数。
-    private var cancelledSendCount: UInt = 0
 
     public convenience init(configuration: FeedpulseConfiguration) {
         self.init(engine: FeedpulseEngine(config: configuration))
@@ -42,8 +39,7 @@ public final class FeedpulseClient: ObservableObject {
     }
 
     private func loadCachedForms() async {
-        // 読み込みを待つ間に取得結果が公開されていたら、そちらを残す。
-        guard let cached = await engine.cachedConfig, publishedRevision == 0 else { return }
+        guard forms.isEmpty, let cached = await engine.cachedConfig else { return }
         forms = cached.forms
         widget = cached.widget
     }
@@ -62,36 +58,15 @@ public final class FeedpulseClient: ObservableObject {
         }
         do {
             let result = try await engine.loadConfig(force: force)
-            publish(result)
+            forms = result.config.forms
+            widget = result.config.widget
+            isStale = result.isStale
+            lastRefreshError = result.error
             return result.config.forms
         } catch let error as FeedpulseError {
-            // 投げる失敗も順序を守って公開する。後から送った要求の結果があればそちらを優先する。
-            let latest = await engine.latestConfigState()
-            publish(config: latest.config, error: latest.error, revision: latest.revision, send: latest.send)
-            // 呼び出し側のキャンセルは取得の成否ではないので、そのまま理由にする。
-            if case .cancelled = error {
-                lastRefreshError = error
-                cancelledSendCount = latest.sendCount
-            }
+            lastRefreshError = error
             throw error
         }
-    }
-
-    /// 取得結果を公開する。呼び出し元の再開が前後しても、公開済みより古い結果では巻き戻さない。
-    func publish(_ result: FeedpulseEngine.ConfigResult) {
-        publish(config: result.config, error: result.error, revision: result.revision, send: result.send)
-    }
-
-    private func publish(config: FeedpulseConfig?, error: FeedpulseError?, revision: UInt, send: UInt) {
-        guard revision > publishedRevision else { return }
-        publishedRevision = revision
-        if let config {
-            forms = config.forms
-            widget = config.widget
-            isStale = error != nil
-        }
-        // キャンセルより前に送った要求の完了では、キャンセル理由を消さない。
-        if lastRefreshError != .cancelled || send > cancelledSendCount { lastRefreshError = error }
     }
 
     public func form(id: String) -> FeedpulseForm? { forms.first { $0.id == id } }
@@ -133,7 +108,10 @@ public final class FeedpulseClient: ObservableObject {
         var validation = form.validate(submission.values)
         if !validation.isValid, !(await engine.hasFreshCachedConfig()) {
             let refreshed = try await engine.loadConfig(force: true)
-            publish(refreshed)
+            forms = refreshed.config.forms
+            widget = refreshed.config.widget
+            isStale = refreshed.isStale
+            lastRefreshError = refreshed.error
             if let latest = refreshed.config.forms.first(where: { $0.id == submission.formId }) {
                 form = latest
                 validation = latest.validate(submission.values)
