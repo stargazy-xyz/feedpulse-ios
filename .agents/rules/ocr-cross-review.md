@@ -28,6 +28,8 @@ agents_md_when: ocr のコードレビュー（自分の差分の確認、PR の
 
 リポジトリのルートで実行する。まず、レビュー担当へ渡す入力をリポジトリの外に作る。指示文、`ocr delegate preview` と `ocr delegate rule` の出力、対象ファイル（対象外の文書を含む）の差分を入れる。`.env*`、鍵、認証情報などの秘密情報を含むファイルは入れず、`skipped` にして理由を書く。
 
+指示文には、変更の目的、要件、受け入れ条件も書く。このリポジトリの規約が `ocr delegate preview` に `-B <file>` などの指定を求めるときは同じ指定を付け、そのファイルの内容も入力に含める。API モードで実行したときの対象外の文書は、`ocr delegate preview` / `rule` の出力の代わりに、このリポジトリの API モードの手順で確定した除外一覧と、その文書の差分を入れる。API モードの手順は変えない。
+
 ```bash
 dir="$(mktemp -d)"
 cat > "$dir/input.md" <<'PROMPT'
@@ -55,6 +57,8 @@ env -u ANTHROPIC_API_KEY -u ANTHROPIC_AUTH_TOKEN claude -p --model claude-sonnet
 ```
 
 レビュー本文は JSON の `.result`。使われたモデルは `.modelUsage` のキーで確認し、`.is_error` が `true` なら失敗とする。
+
+レビュー本文を取り込んだら、失敗した場合も含めて `$dir` の入力と結果を削除する。
 
 権限、sandbox、安全フックは緩めない。`--dangerously-` で始まるオプションや `read-only` 以外の `--sandbox` を使わず、設定や rules を変えず、sandbox の外で実行する承認を求めない。Codex の sandbox 内では `claude` が認証情報を読めず `Not logged in` で失敗することがあり、その場合は下の代替にする。
 
