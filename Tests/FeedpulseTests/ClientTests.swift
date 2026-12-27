@@ -656,6 +656,37 @@ final class ReviewFixTests: XCTestCase {
         XCTAssertEqual(store.load()?.config.forms.first?.version, 9)
     }
 
+    /// 前回値（version 1）がある状態で 2 本並行し、`releaseOrder` の順に応答を返す。
+    private func refreshTwiceWithCache(releaseOrder: [Int]) async throws {
+        let store = MemoryConfigStore()
+        let h = harness(store: store)
+        contract.serve(["/v1/config": { _ in GatedConfigServer.config(version: 1) }])
+        try await h.client.refresh()
+        let server = GatedConfigServer([GatedConfigServer.config(version: 2), GatedConfigServer.config(version: 9)])
+        serve(server)
+        let older = Task { try await h.client.refresh(force: true) }
+        try await waitForConfigRequests(1, on: server)
+        let newer = Task { try await h.client.refresh(force: true) }
+        try await waitForConfigRequests(2, on: server)
+        for n in releaseOrder {
+            server.release(n)
+            let forms = try await (n == 1 ? older : newer).value
+            // 古い要求の応答（version 2）は、どちらの順でも反映されない。
+            let expected = n == 1 && releaseOrder.first == 1 ? 1 : 9
+            XCTAssertEqual(forms.first?.version, expected, "release \(n)")
+            XCTAssertEqual(h.client.forms.first?.version, expected, "release \(n)")
+            XCTAssertEqual(store.load()?.config.forms.first?.version, expected, "release \(n)")
+        }
+    }
+
+    func testOlderResponseArrivingFirstKeepsCachedConfig() async throws {
+        try await refreshTwiceWithCache(releaseOrder: [1, 2])
+    }
+
+    func testOlderResponseArrivingLastIsIgnoredWithCache() async throws {
+        try await refreshTwiceWithCache(releaseOrder: [2, 1])
+    }
+
     func testNewlyPublishedFormRefetchesDespiteFreshCache() async throws {
         let h = contract.makeHarness()
         contract.serve()
