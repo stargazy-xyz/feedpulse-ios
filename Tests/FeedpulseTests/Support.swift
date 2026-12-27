@@ -20,6 +20,8 @@ struct MockResponse {
     var headers: [String: String] = [:]
     var body: Data
     var networkError: URLError.Code?
+    /// 指定すると `signal()` されるまで応答を返さない（応答の順序を操るテスト用）。
+    var gate: DispatchSemaphore?
 
     static func json(_ status: Int, _ object: Any, headers: [String: String] = [:]) -> MockResponse {
         MockResponse(status: status, headers: headers, body: (try? JSONSerialization.data(withJSONObject: object)) ?? Data())
@@ -68,6 +70,16 @@ final class MockURLProtocol: URLProtocol {
         guard let response = handler?(recorded) else {
             client?.urlProtocol(self, didFailWithError: URLError(.badServerResponse)); return
         }
+        guard let gate = response.gate else { return deliver(response, url: url) }
+        // 読み込みスレッドを塞ぐと後続の要求が届かないので、別のキューで待つ。
+        nonisolated(unsafe) let loading = self
+        DispatchQueue.global().async {
+            let released = gate.wait(timeout: .now() + 5) == .success
+            loading.deliver(released ? response : .failure(.timedOut), url: url)
+        }
+    }
+
+    private func deliver(_ response: MockResponse, url: URL) {
         if let code = response.networkError {
             client?.urlProtocol(self, didFailWithError: URLError(code)); return
         }
@@ -135,26 +147,36 @@ final class MemoryConfigStore: ConfigCacheStore, @unchecked Sendable {
     func save(_ cached: CachedConfig) { lock.lock(); value = cached; lock.unlock() }
 }
 
-/// 並行 config 取得テスト用。1 本目の応答は 2 本目が返るまでブロックし、後から完了する古い応答を再現する。
-final class ConfigFetchCoordination: @unchecked Sendable {
+/// 並行 config 取得テスト用。`/v1/config` の n 本目（送信順）の要求に `responses[n - 1]` を返し、`release(n)` まで保留する。
+final class GatedConfigServer: @unchecked Sendable {
     private let lock = NSLock()
     private var fetches = 0
-    private let releaseSlow = DispatchSemaphore(value: 0)
+    private let responses: [MockResponse]
+    private let gates: [DispatchSemaphore]
 
-    func respond() -> Int {
-        lock.lock()
-        fetches += 1
-        let n = fetches
-        lock.unlock()
-        if n == 1 {
-            guard releaseSlow.wait(timeout: .now() + 5) == .success else {
-                fatalError("config fetch coordination timed out")
-            }
-            return 2
-        }
-        releaseSlow.signal()
-        return 9
+    init(_ responses: [MockResponse]) {
+        self.responses = responses
+        self.gates = responses.map { _ in DispatchSemaphore(value: 0) }
     }
+
+    static func config(version: Int) -> MockResponse {
+        var body = Contract.fixture("config-ok").responseBody as! [String: Any]
+        var forms = body["forms"] as! [[String: Any]]
+        forms[0]["version"] = version
+        body["forms"] = forms
+        return .json(200, body, headers: ["cache-control": "private, max-age=60"])
+    }
+
+    func respond() -> MockResponse {
+        lock.lock(); defer { lock.unlock() }
+        fetches += 1
+        guard fetches <= responses.count else { return .failure(.badServerResponse) }
+        var response = responses[fetches - 1]
+        response.gate = gates[fetches - 1]
+        return response
+    }
+
+    func release(_ n: Int) { gates[n - 1].signal() }
 }
 
 // MARK: - 契約 fixture

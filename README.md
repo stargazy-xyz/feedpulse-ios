@@ -166,6 +166,7 @@ Feedpulse.configure(publicKey: "pk_dev", baseURL: URL(string: "http://localhost:
 - 成功した応答は `Caches/Feedpulse/` に JSON で保存する（`baseURL` と `pk` ごと）。次回起動時に読み込み、起動直後から `forms` が埋まる。保存できなくても動く（キャッシュ無し）。OS が Caches を消すことがある。
 - 通信に失敗したら**前回値を返す**（`isStale == true`、理由は `lastRefreshError`）。前回値も無いときだけ `refresh()` が投げる。回復して成功すると `isStale` は false に戻る。
 - 送信先の formId がキャッシュに無いときは、鮮度内でも 1 回だけ取り直す（公開直後のフォーム対策）。
+- 項目定義を並行して取得したときは、後から送った要求（再送を含む）の応答を優先し、先に送った要求の応答で上書きしない。
 - 通信失敗の理由を問わず前回値を返す（アプリ登録の削除による `app_not_registered` なども）。呼び出し側は `lastRefreshError` で判別できる。
 - 公開版が上がったか（`forms[].version`）は、最新の取得結果で丸ごと置き換える。古い定義で送ってサーバーに拒否された（`invalid_fields` など）ときは `refresh(force: true)` で更新する。
 

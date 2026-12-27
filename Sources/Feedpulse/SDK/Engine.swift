@@ -16,8 +16,10 @@ actor FeedpulseEngine {
     private let store: ConfigCacheStore
     private let env: FeedpulseEnvironment
     private var cache: CachedConfig?
-    /// 並行した config 取得のうち、最新の要求だけをキャッシュへ反映する。
-    private var configFetchGeneration: UInt = 0
+    /// config の要求を送るたびに増える番号（再送も数える）。応答の新旧はこの番号で比べる。
+    private var configSendCount: UInt = 0
+    /// キャッシュへ反映した応答の番号。これより前に送った要求の応答は反映しない。
+    private var appliedConfigSend: UInt = 0
 
     init(config: FeedpulseConfiguration, env: FeedpulseEnvironment = .init(), store: ConfigCacheStore? = nil) {
         let urlSession: URLSession
@@ -50,25 +52,28 @@ actor FeedpulseEngine {
         if !force, let cache, Self.isFresh(cache, now: env.now()) {
             return .init(config: cache.config, isStale: false, error: nil)
         }
-        configFetchGeneration &+= 1
-        let generation = configFetchGeneration
+        let appliedAtStart = appliedConfigSend
+        var sent: UInt = 0
         do {
-            let response = try await authorized(method: "GET", path: configPath)
-            guard generation == configFetchGeneration else {
-                if let cache { return .init(config: cache.config, isStale: false, error: nil) }
-                throw FeedpulseError.cancelled
+            let response = try await authorized(method: "GET", path: configPath) {
+                configSendCount += 1
+                sent = configSendCount
             }
+            if sent < appliedConfigSend, let cache { return .init(config: cache.config, isStale: false, error: nil) }
             guard let decoded = try? JSONDecoder().decode(FeedpulseConfig.self, from: response.body) else {
                 throw FeedpulseError.invalidResponse(status: response.status)
             }
             let fresh = CachedConfig(config: decoded, fetchedAt: env.now(), ttl: CacheControl.maxAge(response.headers["cache-control"]))
+            appliedConfigSend = sent
             cache = fresh
             store.save(fresh)
             return .init(config: decoded, isStale: false, error: nil)
         } catch let error as FeedpulseError {
             if case .cancelled = error { throw error }
-            if let cache { return .init(config: cache.config, isStale: true, error: error) }
-            throw error
+            guard let cache else { throw error }
+            // この取得の間に、より後に送った要求の応答が反映されていれば、前回値ではなく最新値。
+            if appliedConfigSend > max(sent, appliedAtStart) { return .init(config: cache.config, isStale: false, error: nil) }
+            return .init(config: cache.config, isStale: true, error: error)
         }
     }
 
@@ -165,12 +170,16 @@ actor FeedpulseEngine {
     /// Bearer を付けて送る。再送（ネットワークエラー・429・5xx）はこの 1 リクエストだけに掛ける
     /// （セッション取得は `SessionManager` が自分で再送するので、二重に掛けない）。
     /// `invalid_session` なら 1 回だけセッションを取り直して同じ内容を送り直す。
-    private func authorized(method: String, path: String, body: Data? = nil) async throws -> HTTPResponse {
+    /// `willSend` は送信（再送を含む）の直前に呼ぶ。
+    private func authorized(
+        method: String, path: String, body: Data? = nil, willSend: () -> Void = {}
+    ) async throws -> HTTPResponse {
         var token = try await sessions.token()
         var refreshed = false
         while true {
             do {
                 return try await retrier.run {
+                    willSend()
                     let response = try await self.transport.send(
                         method: method, path: path,
                         headers: ["X-FeedPulse-Platform": "ios", "Authorization": "Bearer \(token)"],
