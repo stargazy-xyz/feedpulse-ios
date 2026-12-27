@@ -793,6 +793,120 @@ final class ReviewFixTests: XCTestCase {
         XCTAssertTrue(h.client.forms.isEmpty)
     }
 
+    /// 先に送った要求 A を保留したまま、後の要求 B をキャンセルする。
+    private func cancelLaterRefresh(_ h: ContractTests.Harness, server: GatedConfigServer) async throws
+        -> Task<[FeedpulseForm], Error> {
+        serve(server)
+        let first = Task { try await h.client.refresh(force: true) }
+        try await waitForConfigRequests(1, on: server)
+        let second = Task { try await h.client.refresh(force: true) }
+        try await waitForConfigRequests(2, on: server)
+        second.cancel()
+        do { _ = try await second.value; XCTFail() } catch {}
+        XCTAssertEqual(h.client.lastRefreshError, .cancelled)
+        return first
+    }
+
+    func testEarlierRequestSucceedingAfterCancelKeepsCancelReason() async throws {
+        let h = harness()
+        contract.serve()
+        try await h.client.refresh()
+        let server = GatedConfigServer([
+            GatedConfigServer.config(version: 9), GatedConfigServer.config(version: 10), GatedConfigServer.config(version: 11),
+        ])
+        let first = try await cancelLaterRefresh(h, server: server)
+        server.release(1)
+        _ = try await first.value
+        XCTAssertEqual(h.client.forms.first?.version, 9)
+        XCTAssertEqual(h.client.lastRefreshError, .cancelled)
+        server.release(2)
+        // キャンセルより後に送った要求が成功すれば消える。
+        server.release(3)
+        try await h.client.refresh(force: true)
+        XCTAssertNil(h.client.lastRefreshError)
+    }
+
+    func testEarlierRequestFailingAfterCancelKeepsCancelReason() async throws {
+        let h = harness()
+        contract.serve()
+        try await h.client.refresh()
+        let server = GatedConfigServer([.json(400, ["error": "bad_request"]), GatedConfigServer.config(version: 10)])
+        let first = try await cancelLaterRefresh(h, server: server)
+        server.release(1)
+        _ = try await first.value
+        XCTAssertTrue(h.client.isStale)
+        XCTAssertEqual(h.client.lastRefreshError, .cancelled)
+        server.release(2)
+    }
+
+    func testEarlierRequestFailingWithoutCacheAfterCancelKeepsCancelReason() async throws {
+        let h = harness()
+        let server = GatedConfigServer([.json(400, ["error": "bad_request"]), GatedConfigServer.config(version: 10)])
+        let first = try await cancelLaterRefresh(h, server: server)
+        server.release(1)
+        do { _ = try await first.value; XCTFail() } catch {}
+        XCTAssertEqual(h.client.lastRefreshError, .cancelled)
+        server.release(2)
+    }
+
+    func testCacheHitAfterCancelClearsCancelReason() async throws {
+        let h = harness()
+        contract.serve()
+        try await h.client.refresh()
+        let server = GatedConfigServer([GatedConfigServer.config(version: 9), GatedConfigServer.config(version: 10)])
+        let first = try await cancelLaterRefresh(h, server: server)
+        try await h.client.refresh()
+        XCTAssertNil(h.client.lastRefreshError)
+        server.release(1)
+        _ = try await first.value
+        XCTAssertNil(h.client.lastRefreshError)
+        server.release(2)
+    }
+
+    func testMockDoesNotNotifyAfterStopLoading() {
+        final class Spy: NSObject, URLProtocolClient, @unchecked Sendable {
+            private let lock = NSLock()
+            private var stopped = false
+            private var late = 0
+            var lateCalls: Int { lock.lock(); defer { lock.unlock() }; return late }
+            func markStopped() { lock.lock(); stopped = true; lock.unlock() }
+            private func record() { lock.lock(); if stopped { late += 1 }; lock.unlock() }
+            func urlProtocol(_ p: URLProtocol, wasRedirectedTo request: URLRequest, redirectResponse: URLResponse) { record() }
+            func urlProtocol(_ p: URLProtocol, cachedResponseIsValid cachedResponse: CachedURLResponse) { record() }
+            func urlProtocol(_ p: URLProtocol, didReceive response: URLResponse, cacheStoragePolicy policy: URLCache.StoragePolicy) { record() }
+            func urlProtocol(_ p: URLProtocol, didLoad data: Data) { record() }
+            func urlProtocolDidFinishLoading(_ p: URLProtocol) { record() }
+            func urlProtocol(_ p: URLProtocol, didFailWithError error: Error) { record() }
+            func urlProtocol(_ p: URLProtocol, didReceive challenge: URLAuthenticationChallenge) { record() }
+            func urlProtocol(_ p: URLProtocol, didCancel challenge: URLAuthenticationChallenge) { record() }
+        }
+        // 停止してから解放する場合と、停止と解放が競合する場合。
+        for iteration in 0..<200 {
+            let gate = DispatchSemaphore(value: 0)
+            MockURLProtocol.reset { _ in
+                var response = MockResponse.json(200, [:] as [String: Any])
+                response.gate = gate
+                return response
+            }
+            let spy = Spy()
+            let loading = MockURLProtocol(
+                request: URLRequest(url: URL(string: "https://ingest.example.test/v1/config")!), cachedResponse: nil, client: spy)
+            loading.startLoading()
+            if iteration % 2 == 0 {
+                loading.stopLoading()
+                spy.markStopped()
+                gate.signal()
+            } else {
+                gate.signal()
+                loading.stopLoading()
+                spy.markStopped()
+            }
+            Thread.sleep(forTimeInterval: 0.002)
+            XCTAssertEqual(spy.lateCalls, 0, "iteration \(iteration)")
+            if spy.lateCalls > 0 { break }
+        }
+    }
+
     func testOlderConfigFetchFailureDoesNotMarkNewerResultStale() async throws {
         let h = harness()
         contract.serve()

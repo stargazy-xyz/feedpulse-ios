@@ -29,6 +29,8 @@ public final class FeedpulseClient: ObservableObject {
     private var submittingCount = 0
     private var refreshingCount = 0
     private var publishedRevision: UInt = 0
+    /// 直近のキャンセル時点で送っていた要求の数。
+    private var cancelledSendCount: UInt = 0
 
     public convenience init(configuration: FeedpulseConfiguration) {
         self.init(engine: FeedpulseEngine(config: configuration))
@@ -65,19 +67,22 @@ public final class FeedpulseClient: ObservableObject {
         } catch let error as FeedpulseError {
             // 投げる失敗も順序を守って公開する。後から送った要求の結果があればそちらを優先する。
             let latest = await engine.latestConfigState()
-            publish(config: latest.config, error: latest.error, revision: latest.revision)
+            publish(config: latest.config, error: latest.error, revision: latest.revision, send: latest.send)
             // 呼び出し側のキャンセルは取得の成否ではないので、そのまま理由にする。
-            if case .cancelled = error { lastRefreshError = error }
+            if case .cancelled = error {
+                lastRefreshError = error
+                cancelledSendCount = latest.sendCount
+            }
             throw error
         }
     }
 
     /// 取得結果を公開する。呼び出し元の再開が前後しても、公開済みより古い結果では巻き戻さない。
     func publish(_ result: FeedpulseEngine.ConfigResult) {
-        publish(config: result.config, error: result.error, revision: result.revision)
+        publish(config: result.config, error: result.error, revision: result.revision, send: result.send)
     }
 
-    private func publish(config: FeedpulseConfig?, error: FeedpulseError?, revision: UInt) {
+    private func publish(config: FeedpulseConfig?, error: FeedpulseError?, revision: UInt, send: UInt) {
         guard revision > publishedRevision else { return }
         publishedRevision = revision
         if let config {
@@ -85,7 +90,8 @@ public final class FeedpulseClient: ObservableObject {
             widget = config.widget
             isStale = error != nil
         }
-        lastRefreshError = error
+        // キャンセルより前に送った要求の完了では、キャンセル理由を消さない。
+        if lastRefreshError != .cancelled || send > cancelledSendCount { lastRefreshError = error }
     }
 
     public func form(id: String) -> FeedpulseForm? { forms.first { $0.id == id } }

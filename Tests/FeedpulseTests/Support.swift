@@ -33,6 +33,9 @@ final class MockURLProtocol: URLProtocol {
     nonisolated(unsafe) static var handler: ((RecordedRequest) -> MockResponse)?
     nonisolated(unsafe) static var requests: [RecordedRequest] = []
     private static let lock = NSLock()
+    /// 通知の途中で `stopLoading()` が呼ばれても詰まらないように再帰ロックにする。
+    private let stateLock = NSRecursiveLock()
+    private var stopped = false
 
     static func reset(_ h: @escaping (RecordedRequest) -> MockResponse) {
         lock.lock(); defer { lock.unlock() }
@@ -75,8 +78,14 @@ final class MockURLProtocol: URLProtocol {
         nonisolated(unsafe) let loading = self
         DispatchQueue.global().async {
             let released = gate.wait(timeout: .now() + 5) == .success
-            loading.deliver(released ? response : .failure(.timedOut), url: url)
+            loading.deliverUnlessStopped(released ? response : .failure(.timedOut), url: url)
         }
+    }
+
+    /// `stopLoading()` と通知が重ならないようにし、停止後は通知しない。
+    private func deliverUnlessStopped(_ response: MockResponse, url: URL) {
+        stateLock.lock(); defer { stateLock.unlock() }
+        if !stopped { deliver(response, url: url) }
     }
 
     private func deliver(_ response: MockResponse, url: URL) {
@@ -89,7 +98,10 @@ final class MockURLProtocol: URLProtocol {
         client?.urlProtocolDidFinishLoading(self)
     }
 
-    override func stopLoading() {}
+    override func stopLoading() {
+        stateLock.lock(); defer { stateLock.unlock() }
+        stopped = true
+    }
 }
 
 func makeMockSession() -> URLSession {

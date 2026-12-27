@@ -10,6 +10,8 @@ actor FeedpulseEngine {
         var error: FeedpulseError?
         /// 結果を作った順（大きいほど新しい）。キャッシュは新しい方へしか進まないので、公開の新旧もこれで比べる。
         var revision: UInt
+        /// 成否を返した要求の送信番号。鮮度内キャッシュは通信しない新しい結果なので最大値。
+        var send: UInt = .max
     }
 
     private let config: FeedpulseConfiguration
@@ -59,7 +61,7 @@ actor FeedpulseEngine {
         if !force, let cache, Self.isFresh(cache, now: env.now()) {
             // 鮮度内は成功として扱う。遅れて届く古い応答が、前の失敗を公開し直さないようにする。
             configError = nil
-            return makeResult(cache.config, error: nil)
+            return makeResult(cache.config, error: nil, send: .max)
         }
         let outcomeAtStart = outcomeConfigSend
         var sent: UInt = 0
@@ -92,9 +94,10 @@ actor FeedpulseEngine {
     }
 
     /// 取得が投げたときに公開する最新の状態。前回値が一度も無ければ `config` は nil。
-    func latestConfigState() -> (config: FeedpulseConfig?, error: FeedpulseError?, revision: UInt) {
+    /// `sendCount` はこれまでに送った要求の数。
+    func latestConfigState() -> (config: FeedpulseConfig?, error: FeedpulseError?, revision: UInt, send: UInt, sendCount: UInt) {
         configResultCount += 1
-        return (cache?.config, configError, configResultCount)
+        return (cache?.config, configError, configResultCount, outcomeConfigSend, configSendCount)
     }
 
     private func recordOutcome(_ sent: UInt, error: FeedpulseError?) {
@@ -105,12 +108,12 @@ actor FeedpulseEngine {
 
     /// 通信を経た取得の結果。成否は、この呼び出しではなく最後に送った要求のものを返す。
     private func makeResult(_ config: FeedpulseConfig) -> ConfigResult {
-        makeResult(config, error: configError)
+        makeResult(config, error: configError, send: outcomeConfigSend)
     }
 
-    private func makeResult(_ config: FeedpulseConfig, error: FeedpulseError?) -> ConfigResult {
+    private func makeResult(_ config: FeedpulseConfig, error: FeedpulseError?, send: UInt) -> ConfigResult {
         configResultCount += 1
-        return .init(config: config, isStale: error != nil, error: error, revision: configResultCount)
+        return .init(config: config, isStale: error != nil, error: error, revision: configResultCount, send: send)
     }
 
     /// ttl が負・NaN のキャッシュ（壊れたファイル）は鮮度内として扱わない。
