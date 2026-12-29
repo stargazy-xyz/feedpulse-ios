@@ -8,6 +8,8 @@ actor FeedpulseEngine {
         var isStale: Bool
         /// 前回値を返した理由。
         var error: FeedpulseError?
+        /// 結果を確定した順の番号。呼び出し側へ届く順は入れ替わりうるので、状態へ反映する前に比べる。
+        var revision: UInt
     }
 
     private let config: FeedpulseConfiguration
@@ -16,8 +18,13 @@ actor FeedpulseEngine {
     private let store: ConfigCacheStore
     private let env: FeedpulseEnvironment
     private var cache: CachedConfig?
-    /// 並行した config 取得のうち、最新の要求だけをキャッシュへ反映する。
-    private var configFetchGeneration: UInt = 0
+    /// config 取得の開始順の番号。
+    private var configRequestSeq: UInt = 0
+    /// 結果（成功・失敗）を反映した要求のうち、最も新しい番号。キャンセルは反映に数えない。
+    private var configAppliedSeq: UInt = 0
+    /// 最後に反映した結果が失敗なら、その理由。
+    private var configFailure: FeedpulseError?
+    private var configRevision: UInt = 0
 
     init(config: FeedpulseConfiguration, env: FeedpulseEnvironment = .init(), store: ConfigCacheStore? = nil) {
         let urlSession: URLSession
@@ -48,28 +55,42 @@ actor FeedpulseEngine {
     /// 通信に失敗したら前回値を返し、前回値も無いときだけ投げる。
     func loadConfig(force: Bool) async throws -> ConfigResult {
         if !force, let cache, Self.isFresh(cache, now: env.now()) {
-            return .init(config: cache.config, isStale: false, error: nil)
+            return makeResult(cache.config, failure: nil)
         }
-        configFetchGeneration &+= 1
-        let generation = configFetchGeneration
+        configRequestSeq += 1
+        let seq = configRequestSeq
         do {
             let response = try await authorized(method: "GET", path: configPath)
-            // 前回値が無いうちは、古い要求の応答でも使う（上書きする値が無く、呼び出し側はキャンセルしていない）。
-            if generation != configFetchGeneration, let cache {
-                return .init(config: cache.config, isStale: false, error: nil)
-            }
             guard let decoded = try? JSONDecoder().decode(FeedpulseConfig.self, from: response.body) else {
                 throw FeedpulseError.invalidResponse(status: response.status)
             }
+            // より新しい要求の結果を反映済みなら、この（古い）応答は捨てて現在の状態を返す。
+            // 進行中・キャンセル済みの要求は結果を反映していないので、捨てる理由にしない。
+            if seq < configAppliedSeq, let cache { return makeResult(cache.config, failure: configFailure) }
             let fresh = CachedConfig(config: decoded, fetchedAt: env.now(), ttl: CacheControl.maxAge(response.headers["cache-control"]))
             cache = fresh
             store.save(fresh)
-            return .init(config: decoded, isStale: false, error: nil)
+            // 前回値が無ければ、より新しい要求が失敗した後でも応答を使う。ただし失敗の状態は消さない。
+            if seq > configAppliedSeq {
+                configAppliedSeq = seq
+                configFailure = nil
+            }
+            return makeResult(decoded, failure: configFailure)
         } catch let error as FeedpulseError {
             if case .cancelled = error { throw error }
-            if let cache { return .init(config: cache.config, isStale: true, error: error) }
+            // より新しい要求の結果を反映済みなら、古い要求の失敗で状態を書き換えない。
+            if seq > configAppliedSeq {
+                configAppliedSeq = seq
+                configFailure = error
+            }
+            if let cache { return makeResult(cache.config, failure: configFailure) }
             throw error
         }
+    }
+
+    private func makeResult(_ config: FeedpulseConfig, failure: FeedpulseError?) -> ConfigResult {
+        configRevision += 1
+        return .init(config: config, isStale: failure != nil, error: failure, revision: configRevision)
     }
 
     /// ttl が負・NaN のキャッシュ（壊れたファイル）は鮮度内として扱わない。

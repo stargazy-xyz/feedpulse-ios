@@ -620,6 +620,9 @@ final class ReviewFixTests: XCTestCase {
         let older = try await first.value
         XCTAssertEqual(older.first?.version, 2)
         XCTAssertEqual(h.client.forms.first?.version, 2)
+        // 応答は使うが、より新しい要求の失敗は消さない。
+        XCTAssertTrue(h.client.isStale)
+        XCTAssertEqual(h.client.lastRefreshError?.apiCode, .unknown("bad_request"))
     }
 
     func testConcurrentFirstSubmitsDoNotThrowCancelled() async throws {
@@ -671,20 +674,119 @@ final class ReviewFixTests: XCTestCase {
         for n in releaseOrder {
             server.release(n)
             let forms = try await (n == 1 ? older : newer).value
-            // 古い要求の応答（version 2）は、どちらの順でも反映されない。
-            let expected = n == 1 && releaseOrder.first == 1 ? 1 : 9
+            // 古い要求の応答（version 2）は、新しい要求の結果を反映する前に届いたときだけ反映する。
+            let expected = n == 1 && releaseOrder.first == 1 ? 2 : 9
             XCTAssertEqual(forms.first?.version, expected, "release \(n)")
             XCTAssertEqual(h.client.forms.first?.version, expected, "release \(n)")
             XCTAssertEqual(store.load()?.config.forms.first?.version, expected, "release \(n)")
+            XCTAssertFalse(h.client.isStale, "release \(n)")
+            XCTAssertNil(h.client.lastRefreshError, "release \(n)")
         }
     }
 
-    func testOlderResponseArrivingFirstKeepsCachedConfig() async throws {
+    func testOlderResponseArrivingFirstIsUsedWhileNewerIsInFlight() async throws {
         try await refreshTwiceWithCache(releaseOrder: [1, 2])
     }
 
     func testOlderResponseArrivingLastIsIgnoredWithCache() async throws {
         try await refreshTwiceWithCache(releaseOrder: [2, 1])
+    }
+
+    /// 前回値（version 1）がある状態で、`responses` を返す取得を 2 本並行して始める。
+    private func startTwoRefreshesWithCache(_ responses: [MockResponse]) async throws -> (
+        client: FeedpulseClient, store: MemoryConfigStore, server: GatedConfigServer,
+        older: Task<[FeedpulseForm], Error>, newer: Task<[FeedpulseForm], Error>
+    ) {
+        let store = MemoryConfigStore()
+        let client = harness(store: store).client
+        contract.serve(["/v1/config": { _ in GatedConfigServer.config(version: 1) }])
+        try await client.refresh()
+        let server = GatedConfigServer(responses)
+        serve(server)
+        let older = Task { try await client.refresh(force: true) }
+        try await waitForConfigRequests(1, on: server)
+        let newer = Task { try await client.refresh(force: true) }
+        try await waitForConfigRequests(2, on: server)
+        return (client, store, server, older, newer)
+    }
+
+    func testOlderSuccessAfterNewerFailureKeepsFailureStateWithCache() async throws {
+        let t = try await startTwoRefreshesWithCache([GatedConfigServer.config(version: 2), .json(400, ["error": "bad_request"])])
+        t.server.release(2)
+        let failed = try await t.newer.value
+        XCTAssertEqual(failed.first?.version, 1)
+        XCTAssertTrue(t.client.isStale)
+        t.server.release(1)
+        let older = try await t.older.value
+        XCTAssertEqual(older.first?.version, 1)
+        XCTAssertEqual(t.client.forms.first?.version, 1)
+        XCTAssertTrue(t.client.isStale)
+        XCTAssertEqual(t.client.lastRefreshError?.apiCode, .unknown("bad_request"))
+        XCTAssertEqual(t.store.load()?.config.forms.first?.version, 1)
+    }
+
+    func testNewerFailureAfterOlderSuccessMarksOlderValueStale() async throws {
+        let t = try await startTwoRefreshesWithCache([GatedConfigServer.config(version: 2), .json(400, ["error": "bad_request"])])
+        t.server.release(1)
+        let older = try await t.older.value
+        XCTAssertEqual(older.first?.version, 2)
+        XCTAssertFalse(t.client.isStale)
+        XCTAssertNil(t.client.lastRefreshError)
+        t.server.release(2)
+        let failed = try await t.newer.value
+        XCTAssertEqual(failed.first?.version, 2)
+        XCTAssertTrue(t.client.isStale)
+        XCTAssertEqual(t.client.lastRefreshError?.apiCode, .unknown("bad_request"))
+        XCTAssertEqual(t.store.load()?.config.forms.first?.version, 2)
+    }
+
+    func testOlderFailureAfterNewerSuccessKeepsFreshState() async throws {
+        let t = try await startTwoRefreshesWithCache([.json(400, ["error": "bad_request"]), GatedConfigServer.config(version: 9)])
+        t.server.release(2)
+        _ = try await t.newer.value
+        t.server.release(1)
+        let older = try await t.older.value
+        XCTAssertEqual(older.first?.version, 9)
+        XCTAssertFalse(t.client.isStale)
+        XCTAssertNil(t.client.lastRefreshError)
+    }
+
+    func testOlderSuccessIsUsedWhenNewerIsCancelled() async throws {
+        let t = try await startTwoRefreshesWithCache([GatedConfigServer.config(version: 2), GatedConfigServer.config(version: 9)])
+        t.newer.cancel()
+        do { _ = try await t.newer.value; XCTFail("キャンセルは投げるはず") } catch {}
+        t.server.release(1)
+        let older = try await t.older.value
+        XCTAssertEqual(older.first?.version, 2)
+        XCTAssertEqual(t.client.forms.first?.version, 2)
+        XCTAssertFalse(t.client.isStale)
+        XCTAssertNil(t.client.lastRefreshError)
+        XCTAssertEqual(t.store.load()?.config.forms.first?.version, 2)
+        t.server.release(2)
+    }
+
+    func testSubmitFindsNewFormWhileNewerRefreshIsInFlight() async throws {
+        let newFormId = "11111111-2222-4333-8444-555555555555"
+        let h = harness()
+        contract.serve()
+        try await h.client.refresh()
+        var body = Contract.fixture("config-ok").responseBody as! [String: Any]
+        var forms = body["forms"] as! [[String: Any]]
+        var added = forms[0]; added["id"] = newFormId; forms.append(added)
+        body["forms"] = forms
+        let response = MockResponse.json(200, body, headers: ["cache-control": "private, max-age=60"])
+        let server = GatedConfigServer([response, response])
+        serve(server)
+        let client = h.client
+        let submit = Task { try await client.submit(FeedpulseSubmission(formId: newFormId, values: ["title": "t", "severity": "low"])) }
+        try await waitForConfigRequests(1, on: server)
+        let newer = Task { try await client.refresh(force: true) }
+        try await waitForConfigRequests(2, on: server)
+        server.release(1)
+        _ = try await submit.value
+        XCTAssertEqual(count("/v1/submit"), 1)
+        server.release(2)
+        _ = try await newer.value
     }
 
     func testNewlyPublishedFormRefetchesDespiteFreshCache() async throws {
