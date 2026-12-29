@@ -185,7 +185,7 @@ public enum FeedpulseCustomValue: Equatable, Sendable, Encodable,
 public struct FeedpulseSubmission: Equatable, Sendable {
     public var formId: String
     public var values: [String: FeedpulseValue]
-    /// 該当箇所ピッカーの結果。`context.auto.target` に載る。
+    /// 該当箇所ピッカーの結果。フォーム定義の `allowTarget` が真のときだけ `context.auto.target` に載せて送る。
     public var target: FeedpulseTarget?
     public var custom: [String: FeedpulseCustomValue]
     public let idempotencyKey: String

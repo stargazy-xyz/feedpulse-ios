@@ -28,6 +28,8 @@ public final class FeedpulseClient: ObservableObject {
     private var identityToken: String?
     private var submittingCount = 0
     private var refreshingCount = 0
+    /// 状態へ反映した `ConfigResult` の `revision`（未反映なら 0）。
+    private var appliedRevision: UInt = 0
 
     public convenience init(configuration: FeedpulseConfiguration) {
         self.init(engine: FeedpulseEngine(config: configuration))
@@ -40,8 +42,19 @@ public final class FeedpulseClient: ObservableObject {
 
     private func loadCachedForms() async {
         guard forms.isEmpty, let cached = await engine.cachedConfig else { return }
+        guard appliedRevision == 0 else { return }   // 待つ間に refresh の結果が反映された
         forms = cached.forms
         widget = cached.widget
+    }
+
+    /// 取得結果を公開状態へ反映する。後から確定した結果を反映済みなら何もしない。
+    private func apply(_ result: FeedpulseEngine.ConfigResult) {
+        guard result.revision > appliedRevision else { return }
+        appliedRevision = result.revision
+        forms = result.config.forms
+        widget = result.config.widget
+        isStale = result.isStale
+        lastRefreshError = result.error
     }
 
     // MARK: 項目定義
@@ -58,13 +71,15 @@ public final class FeedpulseClient: ObservableObject {
         }
         do {
             let result = try await engine.loadConfig(force: force)
-            forms = result.config.forms
-            widget = result.config.widget
-            isStale = result.isStale
-            lastRefreshError = result.error
+            apply(result)
             return result.config.forms
         } catch let error as FeedpulseError {
-            lastRefreshError = error
+            // キャンセル以外で投げるのは前回値が無いときだけ。結果を反映済みなら、それより前に確定した失敗なので状態を変えない。
+            if case .cancelled = error {
+                lastRefreshError = error
+            } else if appliedRevision == 0 {
+                lastRefreshError = error
+            }
             throw error
         }
     }
@@ -87,7 +102,8 @@ public final class FeedpulseClient: ObservableObject {
 
     /// 送信する。検証 → セッション取得 → `POST /v1/submit`。
     ///
-    /// - 項目定義に照らしてクライアント側で検証し、失敗なら通信せず `FeedpulseError.validation` を投げる。
+    /// - 項目定義に照らしてクライアント側で検証し、失敗なら送信せず `FeedpulseError.validation` を投げる。
+    ///   手元の定義が鮮度切れ（`cache-control` の TTL 超過）のときは、定義を 1 回だけ取り直して再検証してから判定する。
     /// - ネットワークエラー・429・5xx は同じ冪等キーで自動再送する（429 は `Retry-After` を尊重）。
     /// - それでも失敗したら、**同じ `FeedpulseSubmission`（同じ冪等キー）で再度呼ぶ**と二重に保存されない。
     @discardableResult
@@ -108,10 +124,7 @@ public final class FeedpulseClient: ObservableObject {
         var validation = form.validate(submission.values)
         if !validation.isValid, !(await engine.hasFreshCachedConfig()) {
             let refreshed = try await engine.loadConfig(force: true)
-            forms = refreshed.config.forms
-            widget = refreshed.config.widget
-            isStale = refreshed.isStale
-            lastRefreshError = refreshed.error
+            apply(refreshed)
             if let latest = refreshed.config.forms.first(where: { $0.id == submission.formId }) {
                 form = latest
                 validation = latest.validate(submission.values)
